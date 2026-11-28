@@ -2,6 +2,7 @@
 // and the CLI forks, merges, logs and checks them. Every step goes through the CLI.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -1452,4 +1453,104 @@ test("braid create builds an agent from the project's conversations: a session b
   t.raw({ type: "custom-title", customTitle: "books", sessionId: ALICE });
   braid(s.env, repo, ["hook", "stop"], JSON.stringify({ session_id: ALICE, transcript_path: t.path, cwd: repo }));
   assert.match(braid(s.env, repo, ["create", "books", "--from", more]).stderr, /books names a session that is no agent/);
+});
+
+test("images are kept once each in .braid/blobs, which the records name; forks into Claude Code, Codex and another project get them back; a session saved before keeps its images there as braid reads it", () => {
+  const s = sandbox();
+  const repo = clone(s, "ivy", "ivy@example.com");
+  must(s.env, repo, "git", ["commit", "--quiet", "--allow-empty", "-m", "initial"]);
+  braid(s.env, repo, ["init"]);
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), randomBytes(6000)]).toString("base64");
+  const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), randomBytes(9000)]).toString("base64");
+  const sha = (b64: string) => createHash("sha256").update(Buffer.from(b64, "base64")).digest("hex");
+  const t = new Transcript(s.root, ALICE, realpathSync(repo));
+  const hookIn = JSON.stringify({ session_id: ALICE, transcript_path: t.path, cwd: repo });
+  braid(s.env, repo, ["hook", "session-start"], hookIn);
+  // A screenshot pasted with the prompt, read again by a tool, which Claude Code keeps twice (in the result and in
+  // toolUseResult), and another image a tool returns.
+  const image = (data: string, type: string) => ({ type: "image", source: { type: "base64", media_type: type, data } });
+  t.add("user", { role: "user", content: [image(png, "image/png"), { type: "text", text: "What is wrong in this screenshot?" }] });
+  const call = (id: string, file: string) =>
+    t.add("assistant", { id: `msg_${id}`, type: "message", role: "assistant", model: "claude-sonnet-5-5", content: [{ type: "tool_use", id, name: "Read", input: { file_path: `${t.cwd}/${file}` } }], stop_reason: "tool_use" });
+  call("toolu_png", "shot.png");
+  t.add("user", { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_png", content: [image(png, "image/png")] }] }, { toolUseResult: { type: "image", file: { base64: png, type: "image/png", originalSize: 6008 } } });
+  call("toolu_jpg", "photo.jpg");
+  t.add("user", { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_jpg", content: [image(jpg, "image/jpeg")] }] }, { toolUseResult: { type: "image", file: { base64: jpg, type: "image/jpeg", originalSize: 9004 } } });
+  t.assistant("The button is cut off.");
+  braid(s.env, repo, ["hook", "stop"], hookIn);
+
+  const blobs = join(repo, ".braid", "blobs");
+  const names = [`${sha(jpg)}.jpg`, `${sha(png)}.png`].sort();
+  assert.deepEqual(readdirSync(blobs).sort(), names, "each image once, however often the session shows it");
+  assert.equal(readFileSync(join(blobs, `${sha(png)}.png`)).toString("base64"), png, "as its bytes");
+  const storeFile = join(repo, ".braid", "sessions", `${ALICE}.jsonl.gz`);
+  const stored = gunzip(readFileSync(storeFile)).toString("utf8");
+  assert.ok(!stored.includes(png.slice(0, 100)) && !stored.includes(jpg.slice(0, 100)), "the records hold no image");
+  assert.ok(stored.includes(`braid-blob:${sha(png)}.png`), "they name it");
+  const ok = braid(s.env, repo, ["verify", "--session", ALICE]);
+  assert.equal(ok.status, 0, ok.stdout);
+  assert.match(ok.stdout, /✓ loads: 6 lines, the same in a fork as in the transcript/);
+  assert.match(braid(s.env, repo, ["log", ALICE]).stdout, /5b0e2c1a\.1 .*What is wrong in this screenshot\?/);
+
+  // A fork into Claude Code writes the lines as Claude Code wrote them, the images in them.
+  const lines = (file: string) => readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const claudeFork = (cwd: string, extra: string[] = []) => {
+    const r = braid(s.env, repo, ["fork", "5b0e2c1a", "--cwd", cwd, ...extra]);
+    assert.equal(r.status, 0, r.stderr);
+    const id = /--resume (\S+)/.exec(r.stdout)![1]!;
+    return { id, file: join(s.env.HOME!, ".claude", "projects", realpathSync(cwd).replace(/[^A-Za-z0-9]/g, "-"), `${id}.jsonl`) };
+  };
+  const original = lines(t.path);
+  const fork = claudeFork(repo);
+  assert.ok(!readFileSync(fork.file, "utf8").includes("braid-blob:"));
+  const asWritten = (ls: { message?: unknown; toolUseResult?: unknown }[]) => ls.map((l) => [l.message, l.toolUseResult]);
+  assert.deepEqual(asWritten(lines(fork.file)), asWritten(original));
+
+  // A fork into Codex gives its model the screenshot too.
+  const codexHome = join(s.root, "codex");
+  const r = braid(s.env, repo, ["fork", "5b0e2c1a", "--to", "codex"], undefined, { CODEX_HOME: codexHome });
+  assert.equal(r.status, 0, r.stderr);
+  const rollout = readFileSync(join(codexHome, "sessions", readdirSync(join(codexHome, "sessions"), { recursive: true }).map(String).find((f) => f.endsWith(".jsonl"))!), "utf8");
+  // ATXF's converter writes a tool's result for Codex as text, an image in it as [image].
+  assert.ok(rollout.includes(`"image_url":"data:image/png;base64,${png}"`), "the screenshot, in the rollout");
+  assert.ok(!rollout.includes("braid-blob:"));
+
+  // A fork into another project: saved there, its images are kept there.
+  const other = join(s.root, "other");
+  mkdirSync(other);
+  const away = claudeFork(other);
+  braid(s.env, other, ["hook", "stop"], JSON.stringify({ session_id: away.id, transcript_path: away.file, cwd: other }));
+  assert.deepEqual(readdirSync(join(other, ".braid", "blobs")).sort(), names);
+  assert.equal(braid(s.env, other, ["verify", "--session", away.id]).status, 0);
+
+  // A session braid saved before it kept blobs holds its images in its records: braid reads it as it is, keeps each
+  // image in blobs as it reads, and forks it with its images.
+  const inline = stored.replaceAll(`braid-blob:${sha(png)}.png`, png).replaceAll(`braid-blob:${sha(jpg)}.jpg`, jpg);
+  writeFileSync(storeFile, gzip(inline));
+  rmSync(blobs, { recursive: true });
+  assert.match(braid(s.env, repo, ["log", ALICE]).stdout, /What is wrong in this screenshot\?/);
+  assert.deepEqual(readdirSync(blobs).sort(), names);
+  const back = braid(s.env, repo, ["verify", "--session", ALICE]);
+  assert.equal(back.status, 0, back.stdout);
+  assert.deepEqual(asWritten(lines(claudeFork(repo, ["--new"]).file)), asWritten(original));
+  // braid repack writes it again with its images in blobs, as the session's end does for it.
+  const stateFile = join(repo, ".braid", "sessions", `${ALICE}.json`);
+  const { packed: _packed, ...unpacked } = JSON.parse(readFileSync(stateFile, "utf8"));
+  writeFileSync(stateFile, JSON.stringify(unpacked));
+  const size = statSync(storeFile).size;
+  const re = braid(s.env, repo, ["repack", "--all"]);
+  assert.match(re.stdout, /^braid repack 5b0e2c1a\.1: \d+ KB → \d+ KB, its images in \S+\/\.braid\/blobs$/m);
+  assert.ok(statSync(storeFile).size < size / 2);
+  assert.ok(!gunzip(readFileSync(storeFile)).toString("utf8").includes(png.slice(0, 100)));
+  assert.equal(JSON.parse(readFileSync(stateFile, "utf8")).packed, true);
+  assert.equal(braid(s.env, repo, ["verify", "--session", ALICE]).status, 0);
+  assert.deepEqual(asWritten(lines(claudeFork(repo, ["--new"]).file)), asWritten(original));
+  assert.equal(braid(s.env, repo, ["repack", "--all"]).stdout, "braid repack: every session here keeps its images in .braid/blobs\n");
+
+  // A blob gone from the project is a problem braid verify reports.
+  writeFileSync(storeFile, gzip(stored));
+  rmSync(join(blobs, `${sha(jpg)}.jpg`));
+  const gone = braid(s.env, repo, ["verify", "--session", ALICE]);
+  assert.equal(gone.status, 1);
+  assert.match(gone.stdout, /file: 1 images or other payloads its records name are not in \S+\/\.braid\/blobs, from [0-9a-f]{64}\.jpg/);
 });

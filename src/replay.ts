@@ -258,9 +258,9 @@ export function replay(repo: Repo, found: Found, to: Harness, opts: { cwd?: stri
   if (before) return { session: derived, file: before, cwd, records: 0, existing: true };
   // A fork that was continued, saved, and its file then removed keeps its id: this one is another.
   const session = opts.fresh || continued ? randomUUID() : derived;
-  const { file, lines, records } = to.write(fork, all, cwd, pairs, session);
+  const { file, lines, records } = to.write(fork, all, cwd, pairs, session, repo);
   const state = loadState(target, session) ?? newState(session, file, to.agent);
-  if (records && state.chunks === 0) seed(target, state, records);
+  if (records && state.chunks === 0) seed(target, state, records, [repo]);
   const upTo = own.findIndex((r) => r.id === head);
   const turn = (loadState(repo, found.session)?.turnsBefore ?? 0) + own.slice(0, upTo + 1).filter(startsTurn).length;
   state.forkedFrom = { session: found.session, turn };

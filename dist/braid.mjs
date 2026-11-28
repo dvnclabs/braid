@@ -2,8 +2,8 @@
 
 // src/cli.ts
 import { spawn as spawn2, spawnSync as spawnSync3 } from "node:child_process";
-import { appendFileSync as appendFileSync3, existsSync as existsSync16, mkdirSync as mkdirSync7, readFileSync as readFileSync10, statSync as statSync5 } from "node:fs";
-import { basename as basename2, join as join13 } from "node:path";
+import { appendFileSync as appendFileSync3, existsSync as existsSync17, mkdirSync as mkdirSync8, readFileSync as readFileSync10, statSync as statSync7 } from "node:fs";
+import { basename as basename2, join as join14 } from "node:path";
 import { parseArgs } from "node:util";
 
 // src/antigravity.ts
@@ -771,6 +771,19 @@ function printable(s, max) {
   return clip(s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[\x00-\x1f\x7f-\x9f]/g, " "), max);
 }
 var nativeLine = (r) => r.native?.records?.[0];
+var READ_OF_LINE = ["type", "subtype", "isMeta", "isCompactSummary", "origin", "step_index", "uuid", "parentUuid", "timestamp", "version"];
+function slim(r) {
+  const native = r.native;
+  if (!native) return r;
+  const line = native.records?.[0];
+  const kept = {};
+  if (line && typeof line === "object") {
+    for (const k of READ_OF_LINE) if (line[k] !== void 0) kept[k] = line[k];
+    if (line.toolUseResult !== void 0) kept.toolUseResult = {};
+    if (typeof line.content === "string") kept.content = line.content;
+  }
+  return { ...r, native: { ...native.source ? { source: native.source } : {}, ...native.of ? { of: native.of } : {}, ...line ? { records: [kept] } : {} } };
+}
 function about(records, prior = {}) {
   let { title, recap: recap2 } = prior;
   const take = (text2, by) => {
@@ -997,8 +1010,8 @@ function copyConversation(source, target, step) {
 
 // src/hooks.ts
 import { spawn } from "node:child_process";
-import { appendFileSync as appendFileSync2, existsSync as existsSync13, mkdirSync as mkdirSync6, statSync as statSync4, writeFileSync as writeFileSync7 } from "node:fs";
-import { dirname as dirname4, join as join10 } from "node:path";
+import { appendFileSync as appendFileSync2, existsSync as existsSync14, mkdirSync as mkdirSync7, statSync as statSync6, writeFileSync as writeFileSync8 } from "node:fs";
+import { dirname as dirname4, join as join11 } from "node:path";
 
 // src/repo.ts
 import { existsSync as existsSync3, mkdirSync as mkdirSync2, realpathSync, writeFileSync as writeFileSync2 } from "node:fs";
@@ -1232,22 +1245,169 @@ function configDir() {
 }
 
 // src/save.ts
-import { existsSync as existsSync7, readdirSync as readdirSync2, readFileSync as readFileSync4, statSync as statSync2 } from "node:fs";
+import { existsSync as existsSync8, readdirSync as readdirSync2, readFileSync as readFileSync5, statSync as statSync3 } from "node:fs";
 import { hostname, userInfo } from "node:os";
-import { join as join6 } from "node:path";
+import { join as join7 } from "node:path";
 
 // src/store.ts
-import { appendFileSync, existsSync as existsSync4, readFileSync as readFileSync2, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { join as join4 } from "node:path";
+import { appendFileSync, closeSync as closeSync2, existsSync as existsSync5, openSync as openSync2, readFileSync as readFileSync3, readSync as readSync2, renameSync as renameSync4, rmSync as rmSync2, statSync, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join5 } from "node:path";
 import { constants, gunzipSync, gzipSync } from "node:zlib";
-var recordsFile = (repo, session) => join4(repo.sessions, `${session}.jsonl.gz`);
-var plainFile = (repo, session) => join4(repo.sessions, `${session}.jsonl`);
+
+// src/blobs.ts
+import { createHash as createHash2 } from "node:crypto";
+import { copyFileSync, existsSync as existsSync4, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync as renameSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join4 } from "node:path";
+var MIN = 4096;
+var BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+var DATA_URL = /^data:[^;,]{1,100};base64,/;
+var NAME = /^braid-blob:([0-9a-f]{64}\.[a-z0-9]+)$/;
+var SEALS = /* @__PURE__ */ new Set(["signature", "encrypted_content"]);
+var blobDir = (repo) => join4(repo.dir, "blobs");
+function extension(b) {
+  if (b[0] === 137 && b.toString("latin1", 1, 4) === "PNG") return "png";
+  if (b[0] === 255 && b[1] === 216 && b[2] === 255) return "jpg";
+  if (b.toString("latin1", 0, 4) === "GIF8") return "gif";
+  if (b.toString("latin1", 0, 4) === "RIFF" && b.toString("latin1", 8, 12) === "WEBP") return "webp";
+  if (b.toString("latin1", 0, 5) === "%PDF-") return "pdf";
+  return "bin";
+}
+function keepIn(repo) {
+  const dir = blobDir(repo);
+  const kept = /* @__PURE__ */ new Set();
+  return (name, bytes2) => {
+    if (kept.has(name)) return true;
+    const file2 = join4(dir, name);
+    try {
+      if (!existsSync4(file2)) {
+        mkdirSync3(dir, { recursive: true });
+        const tmp = `${file2}.${process.pid}.tmp`;
+        writeFileSync3(tmp, bytes2);
+        renameSync3(tmp, file2);
+      }
+    } catch {
+      return false;
+    }
+    kept.add(name);
+    return true;
+  };
+}
+var nameOnly = () => true;
+function named(s, keep) {
+  if (s.length < MIN) return void 0;
+  const prefix = s.startsWith("data:") ? DATA_URL.exec(s)?.[0] ?? "" : "";
+  const body = prefix ? s.slice(prefix.length) : s;
+  if (body.length < MIN || !BASE64.test(body)) return void 0;
+  const bytes2 = Buffer.from(body, "base64");
+  if (bytes2.toString("base64") !== body) return void 0;
+  const name = `${createHash2("sha256").update(bytes2).digest("hex")}.${extension(bytes2)}`;
+  return keep(name, bytes2) ? `${prefix}braid-blob:${name}` : void 0;
+}
+function stash(value, keep) {
+  if (typeof value === "string") return named(value, keep) ?? value;
+  if (Array.isArray(value)) {
+    let out;
+    for (let i = 0; i < value.length; i++) {
+      const x = stash(value[i], keep);
+      if (x !== value[i]) (out ??= value.slice())[i] = x;
+    }
+    return out ?? value;
+  }
+  if (value && typeof value === "object") {
+    const obj = value;
+    let out;
+    for (const k of Object.keys(obj)) {
+      if (SEALS.has(k) || k === "__proto__") continue;
+      const x = stash(obj[k], keep);
+      if (x !== obj[k]) (out ??= { ...obj })[k] = x;
+    }
+    return out ?? value;
+  }
+  return value;
+}
+function nameIn(s) {
+  if (!s.includes("braid-blob:")) return void 0;
+  const prefix = s.startsWith("data:") ? DATA_URL.exec(s)?.[0] ?? "" : "";
+  const name = NAME.exec(prefix ? s.slice(prefix.length) : s)?.[1];
+  return name ? { prefix, name } : void 0;
+}
+function blobsIn(value, out = /* @__PURE__ */ new Set()) {
+  if (typeof value === "string") {
+    const n = nameIn(value);
+    if (n) out.add(n.name);
+  } else if (Array.isArray(value)) for (const v of value) blobsIn(v, out);
+  else if (value && typeof value === "object") for (const v of Object.values(value)) blobsIn(v, out);
+  return out;
+}
+var keeper = (name, repos) => repos.find((r) => existsSync4(join4(blobDir(r), name)));
+function unstash(value, repos) {
+  const cache = /* @__PURE__ */ new Map();
+  const bytes2 = (name) => {
+    if (!cache.has(name)) {
+      const at = keeper(name, repos);
+      cache.set(name, at ? readFileSync2(join4(blobDir(at), name)).toString("base64") : void 0);
+    }
+    return cache.get(name);
+  };
+  const walk = (v) => {
+    if (typeof v === "string") {
+      const n = nameIn(v);
+      const b = n && bytes2(n.name);
+      return b === void 0 || !n ? v : `${n.prefix}${b}`;
+    }
+    if (Array.isArray(v)) {
+      let out;
+      v.forEach((x, i) => {
+        const y = walk(x);
+        if (y !== x) (out ??= v.slice())[i] = y;
+      });
+      return out ?? v;
+    }
+    if (v && typeof v === "object") {
+      const obj = v;
+      let out;
+      for (const k of Object.keys(obj)) {
+        if (k === "__proto__") continue;
+        const y = walk(obj[k]);
+        if (y !== obj[k]) (out ??= { ...obj })[k] = y;
+      }
+      return out ?? v;
+    }
+    return v;
+  };
+  return walk(value);
+}
+function unstashText(text2, repos) {
+  if (!text2.includes("braid-blob:")) return text2;
+  return text2.split("\n").map((l) => l.includes("braid-blob:") ? JSON.stringify(unstash(JSON.parse(l), repos)) : l).join("\n");
+}
+function adopt(repo, records, from) {
+  const others = from.filter((r) => r.dir !== repo.dir);
+  if (!others.length) return;
+  for (const name of blobsIn(records)) {
+    const target = join4(blobDir(repo), name);
+    if (existsSync4(target)) continue;
+    const at = keeper(name, others);
+    if (!at) continue;
+    mkdirSync3(blobDir(repo), { recursive: true });
+    const tmp = `${target}.${process.pid}.tmp`;
+    copyFileSync(join4(blobDir(at), name), tmp);
+    renameSync3(tmp, target);
+  }
+}
+function missingBlobs(repo, value) {
+  return [...blobsIn(value)].filter((name) => !existsSync4(join4(blobDir(repo), name)));
+}
+
+// src/store.ts
+var recordsFile = (repo, session) => join5(repo.sessions, `${session}.jsonl.gz`);
+var plainFile = (repo, session) => join5(repo.sessions, `${session}.jsonl`);
 function bytes(repo, session) {
   const gz = recordsFile(repo, session);
   const plain2 = plainFile(repo, session);
-  const after = existsSync4(plain2) ? readFileSync2(plain2) : Buffer.alloc(0);
-  if (!existsSync4(gz)) return { parts: [after], truncated: false };
-  const buf = readFileSync2(gz);
+  const after = existsSync5(plain2) ? readFileSync3(plain2) : Buffer.alloc(0);
+  if (!existsSync5(gz)) return { parts: [after], truncated: false };
+  const buf = readFileSync3(gz);
   try {
     return { parts: [gunzipSync(buf), after], truncated: false };
   } catch {
@@ -1255,88 +1415,170 @@ function bytes(repo, session) {
     return { parts: [partial.subarray(0, partial.lastIndexOf(10) + 1), after], truncated: true };
   }
 }
-function lines(buf) {
-  const out = [];
+function sessionFile(repo, session) {
+  const gz = recordsFile(repo, session);
+  return existsSync5(gz) || !existsSync5(plainFile(repo, session)) ? gz : plainFile(repo, session);
+}
+function* linesOf(buf) {
   for (let start = 0; start < buf.length; ) {
     const nl = buf.indexOf(10, start);
     const end = nl === -1 ? buf.length : nl;
     const line = buf.toString("utf8", start, end);
-    if (line.trim()) out.push(line);
+    if (line.trim()) yield line;
     start = end + 1;
   }
-  return out;
 }
-function sessionFile(repo, session) {
-  const gz = recordsFile(repo, session);
-  return existsSync4(gz) || !existsSync4(plainFile(repo, session)) ? gz : plainFile(repo, session);
-}
-function readFile(repo, session) {
-  return readChecked(repo, session).records;
-}
-function readChecked(repo, session) {
+function scan(repo, session, opts, each) {
   const { parts, truncated } = bytes(repo, session);
-  return { records: parts.flatMap(lines).map((l) => JSON.parse(l)), truncated };
-}
-function readRecords(repo, session) {
-  return readFile(repo, session).filter((r) => !braidOf(r).agent);
-}
-function readAgents(repo, session) {
-  const out = /* @__PURE__ */ new Map();
-  for (const r of readFile(repo, session)) {
-    const agent = braidOf(r).agent;
-    if (agent) out.set(agent, [...out.get(agent) ?? [], r]);
+  const keep = keepIn(repo);
+  for (const buf of parts) {
+    for (const line of linesOf(buf)) {
+      const r = opts.lean ? slim(JSON.parse(line)) : JSON.parse(line);
+      each(line.length >= MIN ? stash(r, keep) : r);
+    }
   }
-  return out;
+  return truncated;
 }
-function appendRecords(repo, session, records, agents2 = /* @__PURE__ */ new Map()) {
-  const lines3 = [...records, ...[...agents2].flatMap(([id, rs]) => rs.map((r) => withBraid(r, { agent: id })))];
-  if (lines3.length === 0) return;
+function readFile(repo, session, opts = {}) {
+  return readChecked(repo, session, opts).records;
+}
+function readChecked(repo, session, opts = {}) {
+  const records = [];
+  const truncated = scan(repo, session, opts, (r) => records.push(r));
+  return { records, truncated };
+}
+function readRecords(repo, session, opts = {}) {
+  const records = [];
+  scan(repo, session, opts, (r) => {
+    if (!braidOf(r).agent) records.push(r);
+  });
+  return records;
+}
+function readAgents(repo, session, opts = {}) {
+  const agents2 = /* @__PURE__ */ new Map();
+  scan(repo, session, opts, (r) => {
+    const agent = braidOf(r).agent;
+    if (agent && agents2.has(agent)) agents2.get(agent).push(r);
+    else if (agent) agents2.set(agent, [r]);
+  });
+  return agents2;
+}
+function readSession(repo, session, opts = {}) {
+  const records = [];
+  const agents2 = /* @__PURE__ */ new Map();
+  const truncated = scan(repo, session, opts, (r) => {
+    const agent = braidOf(r).agent;
+    if (!agent) records.push(r);
+    else if (agents2.has(agent)) agents2.get(agent).push(r);
+    else agents2.set(agent, [r]);
+  });
+  return { records, agents: agents2, truncated };
+}
+function firstRecord(repo, session) {
+  const file2 = sessionFile(repo, session);
+  if (!existsSync5(file2)) return void 0;
+  const head = Buffer.alloc(64 * 1024);
+  const fd = openSync2(file2, "r");
+  let n;
+  try {
+    n = readSync2(fd, head, 0, head.length, 0);
+  } finally {
+    closeSync2(fd);
+  }
+  let text2;
+  try {
+    text2 = file2.endsWith(".gz") ? gunzipSync(head.subarray(0, n), { finishFlush: constants.Z_SYNC_FLUSH }) : head.subarray(0, n);
+  } catch {
+    text2 = void 0;
+  }
+  const nl = text2 ? text2.indexOf(10) : -1;
+  if (text2 && nl > 0) return JSON.parse(text2.toString("utf8", 0, nl));
+  return readFile(repo, session, { lean: true })[0];
+}
+function appendRecords(repo, session, records, agents2 = /* @__PURE__ */ new Map(), from = []) {
+  if (records.length === 0 && ![...agents2.values()].some((rs) => rs.length)) return;
   ensureStore(repo);
+  const keep = keepIn(repo);
+  const lines2 = [...records, ...[...agents2].flatMap(([id, rs]) => rs.map((r) => withBraid(r, { agent: id })))].map((r) => stash(r, keep));
+  adopt(repo, lines2, from);
   const gz = recordsFile(repo, session);
   const plain2 = plainFile(repo, session);
-  if (existsSync4(plain2)) {
-    const before = readFileSync2(plain2);
-    if (existsSync4(gz)) appendFileSync(gz, gzipSync(before));
-    else writeFileSync3(gz, gzipSync(before));
+  if (existsSync5(plain2)) {
+    const before = readFileSync3(plain2);
+    if (existsSync5(gz)) appendFileSync(gz, gzipSync(before));
+    else writeFileSync4(gz, gzipSync(before));
     rmSync2(plain2);
   }
-  appendFileSync(gz, gzipSync(toJsonl(lines3)));
+  appendFileSync(gz, gzipSync(toJsonl(lines2)));
+}
+function repack(repo, session) {
+  const file2 = recordsFile(repo, session);
+  if (!existsSync5(file2) || existsSync5(plainFile(repo, session))) return void 0;
+  const before = statSync(file2).size;
+  const { parts, truncated } = bytes(repo, session);
+  if (truncated) return void 0;
+  const keep = keepIn(repo);
+  const out = [];
+  let changed = false;
+  for (const line of linesOf(parts[0])) {
+    const r = JSON.parse(line);
+    const named3 = stash(r, keep);
+    changed ||= named3 !== r;
+    out.push(named3 === r ? line : JSON.stringify(named3));
+  }
+  if (!changed) return { before, after: before };
+  let i = 0;
+  for (const line of linesOf(parts[0])) {
+    const back = out[i++];
+    if (back !== line && JSON.stringify(unstash(JSON.parse(back), [repo])) !== line)
+      throw new Error(`braid repack ${session.slice(0, 8)}: line ${i} would not read back as it was; the file stays as it is`);
+  }
+  if (i !== out.length) throw new Error(`braid repack ${session.slice(0, 8)}: the lines would not read back as they were; the file stays as it is`);
+  const tmp = `${file2}.${process.pid}.repack`;
+  writeFileSync4(tmp, gzipSync(`${out.join("\n")}
+`));
+  if (statSync(file2).size !== before) {
+    rmSync2(tmp, { force: true });
+    return void 0;
+  }
+  renameSync4(tmp, file2);
+  return { before, after: statSync(file2).size };
 }
 
 // src/state.ts
-import { existsSync as existsSync5, mkdirSync as mkdirSync3, readFileSync as readFileSync3, renameSync as renameSync3, rmSync as rmSync3, statSync, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join5 } from "node:path";
+import { existsSync as existsSync6, mkdirSync as mkdirSync4, readFileSync as readFileSync4, renameSync as renameSync5, rmSync as rmSync3, statSync as statSync2, writeFileSync as writeFileSync5 } from "node:fs";
+import { join as join6 } from "node:path";
 function path(repo, session) {
-  return join5(repo.sessions, `${session}.json`);
+  return join6(repo.sessions, `${session}.json`);
 }
 function loadState(repo, session) {
   const p = path(repo, session);
-  if (!existsSync5(p)) return void 0;
-  return JSON.parse(readFileSync3(p, "utf8"));
+  if (!existsSync6(p)) return void 0;
+  return JSON.parse(readFileSync4(p, "utf8"));
 }
 function saveState(repo, state) {
   const p = path(repo, state.session);
   ensureStore(repo);
   const tmp = `${p}.${process.pid}.tmp`;
-  writeFileSync4(tmp, JSON.stringify(state, null, 2) + "\n");
-  renameSync3(tmp, p);
+  writeFileSync5(tmp, JSON.stringify(state, null, 2) + "\n");
+  renameSync5(tmp, p);
 }
 function newState(session, transcript, harness2 = "claude-code") {
   return { session, harness: harness2, transcript, chunks: 0 };
 }
 var sleeper = new Int32Array(new SharedArrayBuffer(4));
 function withLock(repo, name, fn) {
-  const lock = join5(repo.dir, "locks", name);
-  mkdirSync3(join5(repo.dir, "locks"), { recursive: true });
+  const lock = join6(repo.dir, "locks", name);
+  mkdirSync4(join6(repo.dir, "locks"), { recursive: true });
   const deadline = Date.now() + 1e4;
   for (; ; ) {
     try {
-      mkdirSync3(lock);
+      mkdirSync4(lock);
       break;
     } catch {
       let stale = false;
       try {
-        stale = Date.now() - statSync(lock).mtimeMs > 3e4;
+        stale = Date.now() - statSync2(lock).mtimeMs > 3e4;
       } catch {
         continue;
       }
@@ -1353,8 +1595,8 @@ function withLock(repo, name, fn) {
 }
 
 // src/transcript.ts
-import { createHash as createHash2 } from "node:crypto";
-import { closeSync as closeSync2, existsSync as existsSync6, fstatSync, openSync as openSync2, readSync as readSync2 } from "node:fs";
+import { createHash as createHash3 } from "node:crypto";
+import { closeSync as closeSync3, existsSync as existsSync7, fstatSync, openSync as openSync3, readSync as readSync3 } from "node:fs";
 
 // node_modules/@leostera/atxf/dist/formats/claude-code.js
 var AGENT2 = "claude-code";
@@ -2037,15 +2279,15 @@ var codex = defineConverter({ agent: AGENT3, format: FORMAT3, framing: jsonl, de
 
 // src/transcript.ts
 function formatOf(path2) {
-  if (!path2 || !existsSync6(path2)) return void 0;
-  const fd = openSync2(path2, "r");
+  if (!path2 || !existsSync7(path2)) return void 0;
+  const fd = openSync3(path2, "r");
   try {
     const head = readAt(fd, 0, 4096).toString("utf8");
     if (!head.trim()) return void 0;
     if (/^\{"step_index":/.test(head)) return "antigravity";
     return /^\{[^\n]*"type"\s*:\s*"session_meta"/.test(head) ? "codex" : "claude-code";
   } finally {
-    closeSync2(fd);
+    closeSync3(fd);
   }
 }
 var START = { offset: 0, lines: 0, mark: "" };
@@ -2056,7 +2298,7 @@ function readAt(fd, start, length) {
   const buf = Buffer.alloc(length);
   let n = 0;
   while (n < length) {
-    const r = readSync2(fd, buf, n, length - n, start + n);
+    const r = readSync3(fd, buf, n, length - n, start + n);
     if (r === 0) break;
     n += r;
   }
@@ -2067,16 +2309,16 @@ function newlines(buf, from, to) {
   for (let i = buf.indexOf(NL, from); i !== -1 && i < to; i = buf.indexOf(NL, i + 1)) n++;
   return n;
 }
-var hash = (buf) => createHash2("sha256").update(buf).digest("base64");
+var hash = (buf) => createHash3("sha256").update(buf).digest("base64");
 function intact(path2, cursor) {
   if (cursor.offset === 0) return true;
-  const fd = openSync2(path2, "r");
+  const fd = openSync3(path2, "r");
   try {
     if (fstatSync(fd).size < cursor.offset) return false;
     const start = lineAt(fd, cursor.offset - 1);
     return hash(readAt(fd, start, cursor.offset - start)) === cursor.mark;
   } finally {
-    closeSync2(fd);
+    closeSync3(fd);
   }
 }
 function renumber(records, base, session, format = "claude-code") {
@@ -2110,12 +2352,12 @@ function units(buf, from, to) {
   return filled ? n + 1 : n;
 }
 var codexLine = (id) => Number(/^codex-(\d+)@/.exec(id)?.[1] ?? Number.NaN);
-function firstAfter(records, lines3) {
+function firstAfter(records, lines2) {
   let seen = 0;
   for (let i = 0; i < records.length; i++) {
     const native = records[i].native;
     const own = native && !native.of ? native.records?.length ?? 0 : 0;
-    if (own > 0 && seen >= lines3) return i;
+    if (own > 0 && seen >= lines2) return i;
     seen += own;
   }
   return records.length;
@@ -2156,7 +2398,7 @@ function lastLine(buf, end) {
 }
 function readWindow(path2, cursor, session, limits = {}, format = "claude-code") {
   const { maxBytes = MAX_WINDOW, overlap = OVERLAP, until = Infinity } = limits;
-  const fd = openSync2(path2, "r");
+  const fd = openSync3(path2, "r");
   try {
     const size = Math.min(fstatSync(fd).size, until);
     if (size <= cursor.offset) return void 0;
@@ -2210,7 +2452,7 @@ function readWindow(path2, cursor, session, limits = {}, format = "claude-code")
       more: end < size
     };
   } finally {
-    closeSync2(fd);
+    closeSync3(fd);
   }
 }
 
@@ -2236,7 +2478,7 @@ function turnAt(repo, session, n) {
   const state = loadState(repo, session);
   const before = state?.turnsBefore ?? 0;
   if (state?.forkedFrom && n <= before) return turnAt(repoFor(state.forkedFrom.session, repo.top), state.forkedFrom.session, n);
-  const turn = turnsOf(readRecords(repo, session), before).find((t) => t.n === n && t.start);
+  const turn = turnsOf(readRecords(repo, session, { lean: true }), before).find((t) => t.n === n && t.start);
   return turn && { repo, session, turn };
 }
 function findTurn(repo, found, n) {
@@ -2284,7 +2526,7 @@ function turnDetail(records) {
 }
 
 // src/version.ts
-var VERSION = "0.6.1";
+var VERSION = "0.6.2";
 
 // src/save.ts
 function actorId(repo) {
@@ -2337,14 +2579,14 @@ function save(repo, session, transcript, opts = {}) {
     const path2 = state.transcript;
     state.harness = harnessOf(prior, path2, opts.agent);
     const format = state.harness;
-    if (!path2 || !existsSync7(path2)) {
+    if (!path2 || !existsSync8(path2)) {
       saveState(repo, state);
       return { added: 0, state };
     }
-    if (state.chunks > 0 && !state.title) Object.assign(state, about(readRecords(repo, session), state));
+    if (state.chunks > 0 && !state.title) Object.assign(state, about(readRecords(repo, session, { lean: true }), state));
     const rewritten = state.cursor ? !intact(path2, state.cursor) : state.chunks > 0;
     let cursor = rewritten || !state.cursor ? START : state.cursor;
-    const unseen = rewritten ? unsavedOf(readRecords(repo, session)) : void 0;
+    const unseen = rewritten ? unsavedOf(readRecords(repo, session, { lean: true })) : void 0;
     let added = 0;
     const fresh = (w) => unseen ? w.records.slice(w.fresh).filter(unseen) : w.records.slice(w.fresh);
     const agents2 = format === "claude-code" ? collectAgents(repo, state, path2) : /* @__PURE__ */ new Map();
@@ -2364,7 +2606,7 @@ function save(repo, session, transcript, opts = {}) {
     saveState(repo, state);
     const unnumbered = state.chunks > 0 && !!state.forkedFrom && state.turnsBefore === void 0;
     if (state.chunks > 0 && (firstSave || state.turn === void 0 || unnumbered)) {
-      const records = readRecords(repo, session);
+      const records = readRecords(repo, session, { lean: true });
       if (unnumbered) state.turnsBefore = leftOut(repo, state.forkedFrom, records);
       state.turn = (state.turnsBefore ?? 0) + records.filter(startsTurn).length;
       saveState(repo, state);
@@ -2372,7 +2614,7 @@ function save(repo, session, transcript, opts = {}) {
     return { added, state };
   });
 }
-function writeChunk(repo, state, fresh, nativeHeader, agents2) {
+function writeChunk(repo, state, fresh, nativeHeader, agents2, from = []) {
   const session = state.session;
   const first = state.chunks === 0;
   for (const r of fresh) {
@@ -2406,7 +2648,8 @@ function writeChunk(repo, state, fresh, nativeHeader, agents2) {
     });
   }
   if (out.length === 0 && agentRecords.size === 0) return 0;
-  appendRecords(repo, session, out, agentRecords);
+  appendRecords(repo, session, out, agentRecords, from);
+  if (first) state.packed = true;
   state.last = fresh.at(-1)?.id ?? state.last;
   state.head = lastTurn(out) ?? state.head;
   if (state.turn !== void 0) state.turn += out.filter(startsTurn).length;
@@ -2415,17 +2658,17 @@ function writeChunk(repo, state, fresh, nativeHeader, agents2) {
 }
 function collectAgents(repo, state, path2) {
   const out = /* @__PURE__ */ new Map();
-  const dir = join6(path2.replace(/\.jsonl$/, ""), "subagents");
-  if (!existsSync7(dir)) return out;
+  const dir = join7(path2.replace(/\.jsonl$/, ""), "subagents");
+  if (!existsSync8(dir)) return out;
   state.agents ??= {};
   for (const file2 of readdirSync2(dir).sort()) {
     const id = /^agent-([A-Za-z0-9_-]+)\.jsonl$/.exec(file2)?.[1];
     if (!id) continue;
-    const fp = join6(dir, file2);
+    const fp = join7(dir, file2);
     const prior = state.agents[id];
     const rescan = !!prior && !intact(fp, prior.cursor);
     const st = rescan || !prior ? { cursor: START, linked: prior?.linked } : prior;
-    const unseen = rescan ? unsavedOf(readAgents(repo, state.session).get(id) ?? []) : void 0;
+    const unseen = rescan ? unsavedOf(readAgents(repo, state.session, { lean: true }).get(id) ?? []) : void 0;
     const records = [];
     for (let w = readWindow(fp, st.cursor, id); w; w = w.more ? readWindow(fp, st.cursor, id) : void 0) {
       const fresh = unseen ? w.records.slice(w.fresh).filter(unseen) : w.records.slice(w.fresh);
@@ -2439,7 +2682,7 @@ function collectAgents(repo, state, path2) {
     if (!st.linked) {
       st.linked = true;
       try {
-        const meta = JSON.parse(readFileSync4(join6(dir, `agent-${id}.meta.json`), "utf8"));
+        const meta = JSON.parse(readFileSync5(join7(dir, `agent-${id}.meta.json`), "utf8"));
         const str = (k) => typeof meta[k] === "string" ? meta[k] : void 0;
         link = { toolUseId: str("toolUseId"), description: str("description"), agentType: str("agentType") };
       } catch {
@@ -2453,14 +2696,14 @@ function collectAgents(repo, state, path2) {
 function toolCallRecord(repo, state, out, id) {
   if (!id) return void 0;
   const holds = (r) => Array.isArray(r.content) && r.content.some((b) => b?.type === "tool_call" && b.id === id);
-  return (out.find(holds) ?? readRecords(repo, state.session).findLast(holds))?.id;
+  return (out.find(holds) ?? readRecords(repo, state.session, { lean: true }).findLast(holds))?.id;
 }
-function seed(repo, state, records) {
-  writeRecords(repo, state, records, { time: records[0]?.time });
+function seed(repo, state, records, from = []) {
+  writeRecords(repo, state, records, { time: records[0]?.time }, from);
   state.cursor = START;
 }
-function writeRecords(repo, state, records, header2) {
-  return writeChunk(repo, state, records, header2, /* @__PURE__ */ new Map());
+function writeRecords(repo, state, records, header2, from = []) {
+  return writeChunk(repo, state, records, header2, /* @__PURE__ */ new Map(), from);
 }
 function register(repo, session, transcript, agent, cwd) {
   ensureStore(repo);
@@ -2490,7 +2733,7 @@ function projectSessions(cwd) {
   const project = projectOf(cwd);
   const projects = /* @__PURE__ */ new Map();
   const projectAt = (dir) => {
-    if (!projects.has(dir)) projects.set(dir, existsSync7(dir) ? projectOf(dir) : "");
+    if (!projects.has(dir)) projects.set(dir, existsSync8(dir) ? projectOf(dir) : "");
     return projects.get(dir);
   };
   return { project, sessions: [...sessionsOnMachine(), ...agySessions()].filter((s) => projectAt(s.cwd) === project) };
@@ -2499,22 +2742,22 @@ function unsaved(cwd) {
   return projectSessions(cwd).sessions.filter((s) => !((loadState(repoFor(s.session, s.cwd), s.session)?.chunks ?? 0) > 0));
 }
 function behind(state, transcript = state.transcript) {
-  if (!transcript || !existsSync7(transcript)) return false;
-  if (statSync2(transcript).size > (state.cursor?.offset ?? 0)) return true;
+  if (!transcript || !existsSync8(transcript)) return false;
+  if (statSync3(transcript).size > (state.cursor?.offset ?? 0)) return true;
   if (state.harness !== "claude-code") return false;
-  const dir = join6(transcript.replace(/\.jsonl$/, ""), "subagents");
-  if (!existsSync7(dir)) return false;
+  const dir = join7(transcript.replace(/\.jsonl$/, ""), "subagents");
+  if (!existsSync8(dir)) return false;
   return readdirSync2(dir).some((f) => {
     const id = /^agent-([A-Za-z0-9_-]+)\.jsonl$/.exec(f)?.[1];
-    return !!id && statSync2(join6(dir, f)).size > (state.agents?.[id]?.cursor.offset ?? 0);
+    return !!id && statSync3(join7(dir, f)).size > (state.agents?.[id]?.cursor.offset ?? 0);
   });
 }
 function savePending() {
   return knownEntries().flatMap(({ session, project }) => {
-    if (!project || !existsSync7(join6(project, ".braid"))) return [];
+    if (!project || !existsSync8(join7(project, ".braid"))) return [];
     const repo = repoAt(project);
     const state = loadState(repo, session);
-    const continued = state?.written !== void 0 && !!state.transcript && existsSync7(state.transcript) && statSync2(state.transcript).size > state.written;
+    const continued = state?.written !== void 0 && !!state.transcript && existsSync8(state.transcript) && statSync3(state.transcript).size > state.written;
     if (!state || !(state.chunks > 0 || state.ran || continued) || !behind(state)) return [];
     try {
       return [{ session, repo, ...save(repo, session) }];
@@ -2525,23 +2768,23 @@ function savePending() {
 }
 
 // src/setup.ts
-import { chmodSync as chmodSync2, existsSync as existsSync9, mkdirSync as mkdirSync4, readFileSync as readFileSync5, renameSync as renameSync4, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "node:fs";
+import { chmodSync as chmodSync2, existsSync as existsSync10, mkdirSync as mkdirSync5, readFileSync as readFileSync6, renameSync as renameSync6, rmSync as rmSync4, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
-import { dirname as dirname2, join as join7, resolve } from "node:path";
+import { dirname as dirname2, join as join8, resolve } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/replay.ts
 import { randomUUID } from "node:crypto";
-import { closeSync as closeSync3, existsSync as existsSync8, openSync as openSync3, readSync as readSync3, realpathSync as realpathSync2, statSync as statSync3 } from "node:fs";
+import { closeSync as closeSync4, existsSync as existsSync9, openSync as openSync4, readSync as readSync4, realpathSync as realpathSync2, statSync as statSync4 } from "node:fs";
 function launchDir(transcript) {
-  if (!transcript || !existsSync8(transcript)) return void 0;
+  if (!transcript || !existsSync9(transcript)) return void 0;
   const buf = Buffer.alloc(256 * 1024);
-  const fd = openSync3(transcript, "r");
+  const fd = openSync4(transcript, "r");
   let n;
   try {
-    n = readSync3(fd, buf, 0, buf.length, 0);
+    n = readSync4(fd, buf, 0, buf.length, 0);
   } finally {
-    closeSync3(fd);
+    closeSync4(fd);
   }
   for (const line of buf.subarray(0, n).toString("utf8").split("\n")) {
     try {
@@ -2609,12 +2852,12 @@ function forkText(fork, session, cwd, pairs = []) {
   const header2 = { type: "transcript", atxf: "0.1", id: session, time: path2[0]?.time ?? (/* @__PURE__ */ new Date()).toISOString(), source: { agent: "braid", sessionId: session }, workspace: { cwd } };
   const encoded = claudeCode.fromAtxf({ header: header2, records: linear(asResponses(forModel(rewrite(asCodexShowed(path2, "claude-code"), pairs), "anthropic"))) }, { carry: false, sessionId: session }).split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const byUuid = new Map(encoded.map((l) => [l.uuid, l]));
-  const lines3 = [];
+  const lines2 = [];
   const lineOf = /* @__PURE__ */ new Map();
   for (const r of records) {
     const own = ownLine(r);
     const of = readWith(r);
-    if (own) lines3.push({ r, line: rewrite(own, pairs) });
+    if (own) lines2.push({ r, line: rewrite(own, pairs) });
     else if (of && lineOf.has(of)) {
       lineOf.set(r.id, lineOf.get(of));
       continue;
@@ -2625,11 +2868,11 @@ function forkText(fork, session, cwd, pairs = []) {
         if (parent) lineOf.set(r.id, parent);
         continue;
       }
-      lines3.push({ r, line });
+      lines2.push({ r, line });
       let last = r.id;
       for (let n = 2; byUuid.has(uuidFor(`${r.id}#${n}`)); n++) {
         const id = `${r.id}#${n}`;
-        lines3.push({ r: { ...r, id, parentId: last }, line: byUuid.get(uuidFor(id)) });
+        lines2.push({ r: { ...r, id, parentId: last }, line: byUuid.get(uuidFor(id)) });
         lineOf.set(id, uuidFor(id));
         last = id;
       }
@@ -2638,10 +2881,10 @@ function forkText(fork, session, cwd, pairs = []) {
     }
     lineOf.set(r.id, uuidFor(r.id));
   }
-  const renamed = new Map(lines3.flatMap(({ r, line }) => typeof line.uuid === "string" ? [[line.uuid, uuidFor(r.id)]] : []));
+  const renamed = new Map(lines2.flatMap(({ r, line }) => typeof line.uuid === "string" ? [[line.uuid, uuidFor(r.id)]] : []));
   const rename = (v) => typeof v === "string" ? renamed.get(v) ?? v : Array.isArray(v) ? v.map(rename) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, rename(x)])) : v;
   let previous2 = null;
-  const out = lines3.map(({ r, line }) => {
+  const out = lines2.map(({ r, line }) => {
     const next = { ...Object.fromEntries(Object.entries(line).map(([k, v]) => [k, k === "message" ? v : rename(v)])), sessionId: session };
     if ("uuid" in next) {
       const kept = typeof line.parentUuid === "string" && !renamed.has(line.parentUuid) ? line.parentUuid : previous2;
@@ -2682,19 +2925,19 @@ function replay(repo, found, to, opts = {}) {
   const before = opts.fresh || opts.prompted && continued ? void 0 : to.existing(derived, cwd);
   if (before) return { session: derived, file: before, cwd, records: 0, existing: true };
   const session = opts.fresh || continued ? randomUUID() : derived;
-  const { file: file2, lines: lines3, records } = to.write(fork, all, cwd, pairs, session);
+  const { file: file2, lines: lines2, records } = to.write(fork, all, cwd, pairs, session, repo);
   const state = loadState(target, session) ?? newState(session, file2, to.agent);
-  if (records && state.chunks === 0) seed(target, state, records);
+  if (records && state.chunks === 0) seed(target, state, records, [repo]);
   const upTo = own.findIndex((r) => r.id === head);
   const turn = (loadState(repo, found.session)?.turnsBefore ?? 0) + own.slice(0, upTo + 1).filter(startsTurn).length;
   state.forkedFrom = { session: found.session, turn };
   state.turnsBefore = turn - (records ?? fork.records).filter(startsTurn).length;
-  state.written = existsSync8(file2) ? statSync3(file2).size : 0;
+  state.written = existsSync9(file2) ? statSync4(file2).size : 0;
   state.turn = turn;
   Object.assign(state, about(head === lastTurn(read) ? read : own.slice(0, upTo + 1), state));
   saveState(target, state);
   recordSession(session, { project: target.top });
-  return { session, file: file2, cwd, records: lines3 };
+  return { session, file: file2, cwd, records: lines2 };
 }
 function replayedIds(records) {
   const map = /* @__PURE__ */ new Map();
@@ -2711,11 +2954,11 @@ function cliPath() {
   return resolve(process.argv[1] ?? fileURLToPath2(import.meta.url));
 }
 function writePointer() {
-  mkdirSync4(configDir(), { recursive: true });
-  writeFileSync5(join7(configDir(), "cli"), cliPath());
+  mkdirSync5(configDir(), { recursive: true });
+  writeFileSync6(join8(configDir(), "cli"), cliPath());
 }
 function settingsPath() {
-  return join7(process.env.CLAUDE_CONFIG_DIR || join7(homedir5(), ".claude"), "settings.json");
+  return join8(process.env.CLAUDE_CONFIG_DIR || join8(homedir5(), ".claude"), "settings.json");
 }
 var SHIM = `#!/bin/sh
 # braid: runs the braid CLI wherever the Claude Code plugin installed it, through the launcher next to it, which runs
@@ -2727,16 +2970,16 @@ launcher="$(dirname "$(dirname "$cli")")/bin/braid"
 [ -f "$launcher" ] && exec sh "$launcher" "$@"
 exec node "$cli" "$@"
 `;
-var codexHome = () => process.env.CODEX_HOME || join7(homedir5(), ".codex");
+var codexHome = () => process.env.CODEX_HOME || join8(homedir5(), ".codex");
 var isBraidHook = (h) => / hook (session-start|post-tool-use|stop|session-end) --agent codex$/.test(h.command ?? "");
 function codexHooks(bin, undo) {
   const home2 = codexHome();
-  if (!existsSync9(home2)) return [];
-  const file2 = join7(home2, "hooks.json");
+  if (!existsSync10(home2)) return [];
+  const file2 = join8(home2, "hooks.json");
   let config2 = {};
-  if (existsSync9(file2)) {
+  if (existsSync10(file2)) {
     try {
-      config2 = JSON.parse(readFileSync5(file2, "utf8"));
+      config2 = JSON.parse(readFileSync6(file2, "utf8"));
     } catch {
       return [`left ${file2} alone: it is not valid JSON, so braid cannot add its hooks to it`];
     }
@@ -2755,8 +2998,8 @@ function codexHooks(bin, undo) {
     add("SessionEnd", "session-end", 3);
   }
   const text2 = JSON.stringify({ ...config2, hooks }, null, 2) + "\n";
-  if (existsSync9(file2) && readFileSync5(file2, "utf8") === text2) return [];
-  writeFileSync5(file2, text2);
+  if (existsSync10(file2) && readFileSync6(file2, "utf8") === text2) return [];
+  writeFileSync6(file2, text2);
   return undo ? [`took braid's hooks out of ${file2}`] : [`added braid's hooks to ${file2}, so braid saves Codex sessions too: open /hooks in Codex once to trust them`];
 }
 function agyHooks(bin, undo) {
@@ -2764,7 +3007,7 @@ function agyHooks(bin, undo) {
   const file2 = agyHooksFile();
   let config2 = {};
   try {
-    if (existsSync9(file2)) config2 = JSON.parse(readFileSync5(file2, "utf8"));
+    if (existsSync10(file2)) config2 = JSON.parse(readFileSync6(file2, "utf8"));
   } catch {
     config2 = void 0;
   }
@@ -2774,21 +3017,21 @@ function agyHooks(bin, undo) {
   const hook = (name, timeout) => ({ type: "command", command: `${shellWord(bin)} hook ${name} --agent antigravity`, timeout });
   const braid = { SessionStart: [hook("session-start", 15)], PostToolUse: [{ matcher: "*", hooks: [hook("post-tool-use", 10)] }], Stop: [hook("stop", 30)] };
   const text2 = JSON.stringify(undo ? others : { ...others, braid }, null, 2) + "\n";
-  if (existsSync9(file2) && readFileSync5(file2, "utf8") === text2) return [];
-  mkdirSync4(dirname2(file2), { recursive: true });
-  writeFileSync5(file2, text2);
+  if (existsSync10(file2) && readFileSync6(file2, "utf8") === text2) return [];
+  mkdirSync5(dirname2(file2), { recursive: true });
+  writeFileSync6(file2, text2);
   return undo ? [`took braid's hooks out of ${file2}`] : [`added braid's hooks to ${file2}, so braid saves Antigravity CLI sessions too; agy lists them under /hooks`];
 }
 function removeOldGitHooks(cwd) {
   const dir = gitMaybe(["rev-parse", "--path-format=absolute", "--git-path", "hooks"], { cwd })?.trim();
-  if (!dir || !existsSync9(dir)) return [];
+  if (!dir || !existsSync10(dir)) return [];
   if (gitMaybe(["config", "core.hooksPath"], { cwd })?.trim()) return [];
   const notes = [];
   for (const hook of ["prepare-commit-msg", "post-commit", "post-rewrite", "pre-push"]) {
-    const path2 = join7(dir, hook);
-    if (!existsSync9(path2) || !readFileSync5(path2, "utf8").includes("# braid hook")) continue;
+    const path2 = join8(dir, hook);
+    if (!existsSync10(path2) || !readFileSync6(path2, "utf8").includes("# braid hook")) continue;
     rmSync4(path2);
-    if (existsSync9(`${path2}.local`)) renameSync4(`${path2}.local`, path2);
+    if (existsSync10(`${path2}.local`)) renameSync6(`${path2}.local`, path2);
     notes.push(`took braid 0.1's ${hook} hook out of ${dir}`);
   }
   return notes;
@@ -2797,40 +3040,40 @@ var isBraidLine = (command) => !!command && /(^|[/\s"'])braid(\.mjs)?["']? statu
 function setup(opts = {}) {
   const notes = [];
   const settingsFile = settingsPath();
-  const saved = join7(configDir(), "statusline.json");
-  const settings = existsSync9(settingsFile) ? JSON.parse(readFileSync5(settingsFile, "utf8")) : {};
+  const saved = join8(configDir(), "statusline.json");
+  const settings = existsSync10(settingsFile) ? JSON.parse(readFileSync6(settingsFile, "utf8")) : {};
   const current = settings.statusLine;
   if (opts.undo) {
-    const prev = existsSync9(saved) ? JSON.parse(readFileSync5(saved, "utf8")) : {};
+    const prev = existsSync10(saved) ? JSON.parse(readFileSync6(saved, "utf8")) : {};
     if (prev.previous) settings.statusLine = { type: "command", command: prev.previous, ...prev.refreshInterval ? { refreshInterval: prev.refreshInterval } : {} };
     else delete settings.statusLine;
-    writeFileSync5(settingsFile, JSON.stringify(settings, null, 2) + "\n");
-    const bin2 = join7(homedir5(), ".local", "bin", "braid");
+    writeFileSync6(settingsFile, JSON.stringify(settings, null, 2) + "\n");
+    const bin2 = join8(homedir5(), ".local", "bin", "braid");
     return [`restored the previous status line in ${settingsFile}`, ...codexHooks(bin2, true), ...agyHooks(bin2, true)];
   }
   writePointer();
-  const bin = join7(homedir5(), ".local", "bin");
-  mkdirSync4(bin, { recursive: true });
-  writeFileSync5(join7(bin, "braid"), SHIM);
-  chmodSync2(join7(bin, "braid"), 493);
-  notes.push(`installed ${join7(bin, "braid")}`);
+  const bin = join8(homedir5(), ".local", "bin");
+  mkdirSync5(bin, { recursive: true });
+  writeFileSync6(join8(bin, "braid"), SHIM);
+  chmodSync2(join8(bin, "braid"), 493);
+  notes.push(`installed ${join8(bin, "braid")}`);
   if (!(process.env.PATH ?? "").split(":").includes(bin)) notes.push(`add ${bin} to your PATH to run braid from a terminal`);
-  const command = `${join7(bin, "braid")} statusline`;
+  const command = `${join8(bin, "braid")} statusline`;
   if (current?.command !== command) {
-    mkdirSync4(configDir(), { recursive: true });
-    if (!isBraidLine(current?.command)) writeFileSync5(saved, JSON.stringify({ previous: current?.command ?? "", refreshInterval: current?.refreshInterval }, null, 2) + "\n");
+    mkdirSync5(configDir(), { recursive: true });
+    if (!isBraidLine(current?.command)) writeFileSync6(saved, JSON.stringify({ previous: current?.command ?? "", refreshInterval: current?.refreshInterval }, null, 2) + "\n");
     settings.statusLine = { type: "command", command, refreshInterval: 30 };
-    mkdirSync4(dirname2(settingsFile), { recursive: true });
-    writeFileSync5(settingsFile, JSON.stringify(settings, null, 2) + "\n");
+    mkdirSync5(dirname2(settingsFile), { recursive: true });
+    writeFileSync6(settingsFile, JSON.stringify(settings, null, 2) + "\n");
     notes.push(`status line set in ${settingsFile}${current?.command ? "; braid runs your previous one first" : ""}`);
   }
-  notes.push(...codexHooks(join7(bin, "braid"), false), ...agyHooks(join7(bin, "braid"), false));
+  notes.push(...codexHooks(join8(bin, "braid"), false), ...agyHooks(join8(bin, "braid"), false));
   return notes;
 }
 function init(cwd) {
   const notes = [...setup(), ...removeOldGitHooks(cwd)];
   const repo = locate(cwd);
-  const made = !existsSync9(repo.dir);
+  const made = !existsSync10(repo.dir);
   ensureStore(repo);
   notes.push(`${made ? "made" : "found"} ${repo.dir}: this project's conversations, one file each, which git does not see`);
   return notes;
@@ -2838,12 +3081,12 @@ function init(cwd) {
 
 // src/brain.ts
 import { randomUUID as randomUUID2 } from "node:crypto";
-import { readFileSync as readFileSync6 } from "node:fs";
+import { readFileSync as readFileSync7 } from "node:fs";
 
 // src/load.ts
-import { existsSync as existsSync10, readdirSync as readdirSync3 } from "node:fs";
+import { existsSync as existsSync11, readdirSync as readdirSync3 } from "node:fs";
 function allSessions(repo) {
-  if (!existsSync10(repo.sessions)) return [];
+  if (!existsSync11(repo.sessions)) return [];
   return readdirSync3(repo.sessions).filter((f) => f.endsWith(".json")).flatMap((f) => {
     const state = loadState(repo, f.slice(0, -".json".length));
     return state ? [{ session: state.session }] : [];
@@ -2875,7 +3118,7 @@ function checkName(name) {
     throw new Error(`${name} cannot name an agent: use letters, digits, - and _, with a letter after f (as in accountant), so it reads as no session id`);
 }
 function readSpec(path2) {
-  const spec = JSON.parse(readFileSync6(path2, "utf8"));
+  const spec = JSON.parse(readFileSync7(path2, "utf8"));
   const ok = (t) => {
     const x = t;
     return !!x && (typeof x.copy === "string" || typeof x.user === "string" && typeof x.assistant === "string");
@@ -2905,6 +3148,7 @@ function create(repo, name, path2, where2) {
   const sources = new Set(prior?.brain?.sources ?? []);
   for (const s of spec.sources ?? []) sources.add(s);
   const records = [];
+  const from = [];
   const say = (role, text2) => records.push({ type: "message", id: randomUUID2(), time: now, role, content: role === "user" ? text2 : [{ type: "text", text: text2 }] });
   for (const t of spec.turns) {
     if ("copy" in t) {
@@ -2914,6 +3158,7 @@ function create(repo, name, path2, where2) {
       const turn = turnAt(at.repo, at.session, Number(m[2]));
       if (!turn) throw new Error(`${t.copy}: no such turn; braid log lists a session's turns`);
       for (const r of copied(turn.turn.records)) records.push({ ...r, id: randomUUID2() });
+      from.push(turn.repo);
       sources.add(`${prefixOf(turn.repo, turn.session)}.${turn.turn.n}`);
     } else {
       say("user", t.user);
@@ -2935,7 +3180,7 @@ function create(repo, name, path2, where2) {
       sources: [...sources],
       at: now
     };
-    const added = writeRecords(repo, state, linked, { time: now, title: name });
+    const added = writeRecords(repo, state, linked, { time: now, title: name }, from);
     saveState(repo, state);
     recordSession(session, { project: repo.top });
     return { session, state, added, fresh: !prior, before: prior?.turn ?? 0 };
@@ -2946,7 +3191,7 @@ var clip2 = (s, max) => {
   const flat = s.replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}\u2026` : flat;
 };
-function lines2(r) {
+function lines(r) {
   if (r.type === "compaction") return [`summary: ${String(r.summary ?? "")}`];
   if (r.type !== "message" || !isTurn(r) || r.display === false) return [];
   if (r.role === "tool") return [`\u2190 ${clip2(text(r.content), 400)}`];
@@ -2960,13 +3205,13 @@ function lines2(r) {
 function exportText(repo, session, after = 0) {
   const state = loadState(repo, session);
   const prefix = prefixOf(repo, session);
-  const records = readRecords(repo, session);
+  const records = readRecords(repo, session, { lean: true });
   const day = (iso) => typeof iso === "string" ? iso.slice(0, 16).replace("T", " ") : "";
   const head = `# ${prefix}${state?.title && !state.brain ? ` \xB7 ${state.title.text}` : ""} \xB7 ${state?.brain ? "agent" : state?.harness ?? "session"} \xB7 ${day(records[0]?.time)}`;
   const out = [head];
   for (const t of turnsOf(records, state?.turnsBefore)) {
     if (t.n <= after) continue;
-    const body = t.records.flatMap(lines2);
+    const body = t.records.flatMap(lines);
     if (!body.length) continue;
     out.push("", `## ${prefix}.${t.n}${t.start ? ` \xB7 ${day(t.start.time)}` : ", before its first prompt"}`, ...body);
   }
@@ -2977,19 +3222,19 @@ function conversations(repo) {
   return allSessions(repo).flatMap(({ session }) => {
     const state = loadState(repo, session);
     if (!state || state.chunks === 0 || state.brain) return [];
-    const first = readRecords(repo, session)[0]?.time;
+    const first = firstRecord(repo, session)?.time;
     return [{ session, first: typeof first === "string" ? first : "" }];
   }).sort((a, b) => a.first.localeCompare(b.first)).map((s) => s.session);
 }
 
 // src/verify.ts
-import { existsSync as existsSync12, readdirSync as readdirSync5, readFileSync as readFileSync7 } from "node:fs";
-import { join as join9 } from "node:path";
+import { closeSync as closeSync5, existsSync as existsSync13, openSync as openSync5, readdirSync as readdirSync5, readSync as readSync5, statSync as statSync5 } from "node:fs";
+import { join as join10 } from "node:path";
 
 // src/harness.ts
-import { existsSync as existsSync11, mkdirSync as mkdirSync5, readdirSync as readdirSync4, writeFileSync as writeFileSync6 } from "node:fs";
+import { existsSync as existsSync12, mkdirSync as mkdirSync6, readdirSync as readdirSync4, writeFileSync as writeFileSync7 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
-import { dirname as dirname3, join as join8, resolve as resolve3 } from "node:path";
+import { dirname as dirname3, join as join9, resolve as resolve3 } from "node:path";
 function asClaudeCodeShowed(records) {
   return records.map((r) => {
     const line = ownLine(r);
@@ -3046,9 +3291,9 @@ function resultsFirst(records) {
   return out;
 }
 var asText = (r) => r.role === "tool" && r.isError ? { ...r, isError: void 0 } : r;
-var claudeHome = () => process.env.CLAUDE_CONFIG_DIR || join8(homedir6(), ".claude");
-var claudeFile = (session, cwd) => join8(claudeHome(), "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"), `${session}.jsonl`);
-var codexHome2 = () => process.env.CODEX_HOME || join8(homedir6(), ".codex");
+var claudeHome = () => process.env.CLAUDE_CONFIG_DIR || join9(homedir6(), ".claude");
+var claudeFile = (session, cwd) => join9(claudeHome(), "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"), `${session}.jsonl`);
+var codexHome2 = () => process.env.CODEX_HOME || join9(homedir6(), ".codex");
 var envFor = (name, fallback) => (dir) => dir && resolve3(dir) !== resolve3(homedir6(), fallback) ? `${name}=${shellWord(dir)} ` : "";
 var claudeEnv = () => envFor("CLAUDE_CONFIG_DIR", ".claude")(process.env.CLAUDE_CONFIG_DIR);
 var codexEnv = () => envFor("CODEX_HOME", ".codex")(process.env.CODEX_HOME);
@@ -3057,14 +3302,14 @@ var CLAUDE_CODE = {
   agent: "claude-code",
   title: "Claude Code",
   provider: "anthropic",
-  write(fork, _all, cwd, pairs, session) {
+  write(fork, _all, cwd, pairs, session, from) {
     const text2 = forkText(fork, session, cwd, pairs);
     const file2 = claudeFile(session, cwd);
-    mkdirSync5(dirname3(file2), { recursive: true });
-    writeFileSync6(file2, text2);
+    mkdirSync6(dirname3(file2), { recursive: true });
+    writeFileSync7(file2, unstashText(text2, [from]));
     return { session, file: file2, lines: text2.split("\n").filter(Boolean).length };
   },
-  existing: (session, cwd) => existsSync11(claudeFile(session, cwd)) ? claudeFile(session, cwd) : void 0,
+  existing: (session, cwd) => existsSync12(claudeFile(session, cwd)) ? claudeFile(session, cwd) : void 0,
   resume: (dir, session) => `cd ${shellWord(dir)} && ${claudeEnv()}claude --resume ${session}`
 };
 function outputsAnswerCalls(text2) {
@@ -3101,9 +3346,9 @@ function codexText(fork, all, cwd, pairs, session, now) {
   let run2 = [];
   const flush = () => {
     if (!run2.length) return;
-    const [first, ...lines3] = converted(run2, cwd, pairs, session, now);
+    const [first, ...lines2] = converted(run2, cwd, pairs, session, now);
     made ??= first;
-    out.push(...lines3);
+    out.push(...lines2);
     run2 = [];
   };
   for (const r of sequence) {
@@ -3125,21 +3370,21 @@ var CODEX = {
   agent: "codex",
   title: "Codex",
   provider: "openai",
-  write(fork, all, cwd, pairs, session) {
+  write(fork, all, cwd, pairs, session, from) {
     const now = /* @__PURE__ */ new Date();
     const text2 = codexText(fork, all, cwd, pairs, session, now);
-    const dir = join8(codexHome2(), "sessions", String(now.getFullYear()), pad(now.getMonth() + 1), pad(now.getDate()));
-    mkdirSync5(dir, { recursive: true });
+    const dir = join9(codexHome2(), "sessions", String(now.getFullYear()), pad(now.getMonth() + 1), pad(now.getDate()));
+    mkdirSync6(dir, { recursive: true });
     const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
-    const file2 = join8(dir, `rollout-${stamp}-${session}.jsonl`);
-    writeFileSync6(file2, text2);
+    const file2 = join9(dir, `rollout-${stamp}-${session}.jsonl`);
+    writeFileSync7(file2, unstashText(text2, [from]));
     return { session, file: file2, lines: text2.split("\n").filter(Boolean).length };
   },
   existing(session) {
-    const root = join8(codexHome2(), "sessions");
-    if (!existsSync11(root)) return void 0;
+    const root = join9(codexHome2(), "sessions");
+    if (!existsSync12(root)) return void 0;
     const name = readdirSync4(root, { recursive: true }).map(String).find((f) => f.endsWith(`-${session}.jsonl`));
-    return name ? join8(root, name) : void 0;
+    return name ? join9(root, name) : void 0;
   },
   resume: (dir, session) => `cd ${shellWord(dir)} && ${codexEnv()}codex resume ${session}`
 };
@@ -3156,12 +3401,12 @@ var ANTIGRAVITY = {
       throw new Error(
         `a fork into Antigravity CLI must be a conversation agy wrote${foreign ? `, and this one holds records of ${sourceOf(foreign) ?? "braid"}` : ""}: agy resumes from a store of its own, protobuf steps in SQLite that Google does not document, which braid can copy but not yet write. Forking other agents' sessions into agy is planned.`
       );
-    const lines3 = copyConversation([...from][0], session, step);
-    const named2 = (r) => `${r.id.slice(0, r.id.lastIndexOf("@"))}@${session.slice(0, 8)}`;
-    const records = fork.path.map((r, i) => ({ ...r, id: named2(r), parentId: i ? named2(fork.path[i - 1]) : null }));
-    return { session, file: agyTranscript(session), lines: lines3, records };
+    const lines2 = copyConversation([...from][0], session, step);
+    const named3 = (r) => `${r.id.slice(0, r.id.lastIndexOf("@"))}@${session.slice(0, 8)}`;
+    const records = fork.path.map((r, i) => ({ ...r, id: named3(r), parentId: i ? named3(fork.path[i - 1]) : null }));
+    return { session, file: agyTranscript(session), lines: lines2, records };
   },
-  existing: (session) => existsSync11(agyDb(session)) ? agyTranscript(session) : void 0,
+  existing: (session) => existsSync12(agyDb(session)) ? agyTranscript(session) : void 0,
   resume: (dir, session) => `cd ${shellWord(dir)} && agy --conversation ${session}`,
   promptFlag: "-i"
 };
@@ -3180,7 +3425,7 @@ function readAll(path2, id, until, format = "claude-code") {
   let cursor = START;
   for (const [out, limit] of [[saved, until], [since, void 0]]) {
     for (let w = readWindow(path2, cursor, id, { until: limit }, format); w; w = w.more ? readWindow(path2, cursor, id, { until: limit }, format) : void 0) {
-      out.push(...w.records.slice(w.fresh));
+      for (const r of w.records.slice(w.fresh)) out.push(stash(r, nameOnly));
       cursor = w.cursor;
     }
   }
@@ -3206,7 +3451,7 @@ function compare(what, transcript, stored, elsewhere, problems) {
     return by;
   };
   const saved = copies(stored);
-  const lines3 = copies(transcript);
+  const lines2 = copies(transcript);
   const nth = (rs) => {
     const seen = /* @__PURE__ */ new Map();
     return rs.map((r) => {
@@ -3215,7 +3460,7 @@ function compare(what, transcript, stored, elsewhere, problems) {
       return n;
     });
   };
-  const twice = [...saved].reduce((sum, [id, at]) => sum + Math.max(0, at.length - Math.max(1, lines3.get(id)?.length ?? 0)), 0);
+  const twice = [...saved].reduce((sum, [id, at]) => sum + Math.max(0, at.length - Math.max(1, lines2.get(id)?.length ?? 0)), 0);
   if (twice) problems.push(`${what}: ${twice} records are saved twice`);
   const tn = nth(transcript);
   const savedCopy = (r, i) => {
@@ -3227,30 +3472,53 @@ function compare(what, transcript, stored, elsewhere, problems) {
   if (missing.length) problems.push(`${what}: ${missing.length} records of the transcript are not saved, from: ${which(missing[0])}`);
   if (changed.length) problems.push(`${what}: ${changed.length} saved records differ from the transcript, from: ${which(changed[0])}`);
   const sn = nth(stored);
-  const order = stored.map((r, k) => lines3.get(r.id)?.[sn[k]]).filter((i) => i !== void 0);
+  const order = stored.map((r, k) => lines2.get(r.id)?.[sn[k]]).filter((i) => i !== void 0);
   const swaps = order.filter((i, k) => k > 0 && i < order[k - 1]).length;
   if (swaps) problems.push(`${what}: ${swaps} saved records are out of the transcript's order`);
   return transcript.length - missing.length;
 }
 function readLines(path2, until) {
-  const buf = readFileSync7(path2);
-  return buf.toString("utf8", 0, Math.min(buf.length, until ?? buf.length)).split("\n").flatMap((l) => {
+  const end = Math.min(statSync5(path2).size, until ?? Infinity);
+  const out = [];
+  const take = (l) => {
     try {
       const v = JSON.parse(l);
-      return v && typeof v === "object" ? [v] : [];
+      if (v && typeof v === "object") out.push(stash(v, nameOnly));
     } catch {
-      return [];
     }
-  });
+  };
+  const fd = openSync5(path2, "r");
+  try {
+    const block = Buffer.alloc(8 * 1024 * 1024);
+    let carry = [];
+    for (let at = 0; at < end; ) {
+      const n = readSync5(fd, block, 0, Math.min(block.length, end - at), at);
+      if (n <= 0) break;
+      at += n;
+      const read = block.subarray(0, n);
+      let start = 0;
+      for (let nl = read.indexOf(10); nl !== -1; nl = read.indexOf(10, start)) {
+        carry.push(read.subarray(start, nl));
+        take(Buffer.concat(carry).toString("utf8"));
+        carry = [];
+        start = nl + 1;
+      }
+      if (start < n) carry.push(Buffer.from(read.subarray(start)));
+    }
+    if (carry.length) take(Buffer.concat(carry).toString("utf8"));
+  } finally {
+    closeSync5(fd);
+  }
+  return out;
 }
 var blocksOf = (l) => {
   const c = l.message?.content;
   return Array.isArray(c) ? c : [];
 };
-function resumeLines(lines3, head, stored, session) {
+function resumeLines(lines2, head, stored, session) {
   const byUuid = /* @__PURE__ */ new Map();
-  for (const l of lines3) if (typeof l.uuid === "string" && !byUuid.has(l.uuid)) byUuid.set(l.uuid, l);
-  const leaf = byUuid.get(head) ?? lines3.find((l) => typeof l.uuid === "string" && head.startsWith(`${l.uuid}:`));
+  for (const l of lines2) if (typeof l.uuid === "string" && !byUuid.has(l.uuid)) byUuid.set(l.uuid, l);
+  const leaf = byUuid.get(head) ?? lines2.find((l) => typeof l.uuid === "string" && head.startsWith(`${l.uuid}:`));
   const chain = [];
   const seen = /* @__PURE__ */ new Set();
   for (let l = leaf; l && !seen.has(l.uuid); l = typeof l.parentUuid === "string" ? byUuid.get(l.parentUuid) : void 0) {
@@ -3263,7 +3531,7 @@ function resumeLines(lines3, head, stored, session) {
   const response = (l) => l?.type === "assistant" ? l.message?.id : void 0;
   const holder = /* @__PURE__ */ new Map();
   const responses = /* @__PURE__ */ new Map();
-  for (const l of lines3) {
+  for (const l of lines2) {
     if (l.isSidechain) continue;
     for (const id of results(l)) if (!holder.has(id)) holder.set(id, l);
     if (typeof response(l) === "string" && !seen.has(l.uuid)) responses.set(response(l), [...responses.get(response(l)) ?? [], l]);
@@ -3272,7 +3540,7 @@ function resumeLines(lines3, head, stored, session) {
   const taken = new Set(chain);
   let waiting = [];
   const children = /* @__PURE__ */ new Map();
-  for (const l of lines3) if (typeof l.parentUuid === "string") children.set(l.parentUuid, [...children.get(l.parentUuid) ?? [], l]);
+  for (const l of lines2) if (typeof l.parentUuid === "string") children.set(l.parentUuid, [...children.get(l.parentUuid) ?? [], l]);
   const bring = (l) => {
     taken.add(l);
     waiting.push(l);
@@ -3285,7 +3553,7 @@ function resumeLines(lines3, head, stored, session) {
       if (r && linked(r)) bring(r);
     }
   };
-  const order = new Map(lines3.map((l, i) => [l, i]));
+  const order = new Map(lines2.map((l, i) => [l, i]));
   chain.forEach((l, i) => {
     if (l.type !== "assistant") {
       path2.push(...[...waiting, l].sort((a, b) => order.get(a) - order.get(b)));
@@ -3307,20 +3575,20 @@ function resumeLines(lines3, head, stored, session) {
   const tag = `@${session.slice(0, 8)}`;
   const mine = (l, i) => typeof l.uuid === "string" ? ids.has(l.uuid) : ids.has(`claude-line-${i + 1}${tag}`);
   const context = new Set(path2);
-  const from = chain[0]?.subtype === "compact_boundary" ? lines3.indexOf(chain[0]) : 0;
-  const last = lines3.findLastIndex((l, i) => mine(l, i));
-  return lines3.filter((l, i) => {
+  const from = chain[0]?.subtype === "compact_boundary" ? lines2.indexOf(chain[0]) : 0;
+  const last = lines2.findLastIndex((l, i) => mine(l, i));
+  return lines2.filter((l, i) => {
     if (i > last) return false;
     if (typeof l.uuid === "string" && kept.has(l.uuid)) return true;
     if (!mine(l, i)) return context.has(l);
     return i >= from && !SOURCE_ONLY.has(String(l.type));
   });
 }
-function canonical(lines3) {
-  const at = new Map(lines3.flatMap((l, i) => typeof l.uuid === "string" ? [[l.uuid, i]] : []));
+function canonical(lines2) {
+  const at = new Map(lines2.flatMap((l, i) => typeof l.uuid === "string" ? [[l.uuid, i]] : []));
   const parent = (v) => typeof v === "string" && at.has(v) ? `#${at.get(v)}` : "#elsewhere";
   const deep = (v) => typeof v === "string" ? at.has(v) ? `#${at.get(v)}` : v : Array.isArray(v) ? v.map(deep) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : v;
-  return lines3.map((l) => {
+  return lines2.map((l) => {
     const out = {};
     for (const [k, v] of Object.entries(l)) {
       if (k === "sessionId" || k === "cwd" || k === "isSidechain") continue;
@@ -3338,9 +3606,9 @@ var argsOf = (a) => {
     return a;
   }
 };
-function codexHistory(lines3) {
+function codexHistory(lines2) {
   let items = [];
-  for (const l of lines3) {
+  for (const l of lines2) {
     const p = l.payload;
     if (l.type === "response_item" && p) items.push(p);
     if (l.type === "compacted" && p) {
@@ -3387,25 +3655,25 @@ function verify(repo, session) {
   if (!state || state.chunks === 0) return { session, problems: ["not saved yet"], checked, notes };
   let stored;
   let agents2;
+  let truncated;
   try {
-    stored = readRecords(repo, session);
-    agents2 = readAgents(repo, session);
+    ({ records: stored, agents: agents2, truncated } = readSession(repo, session));
   } catch (err) {
     return { session, problems: [`file: ${sessionFile(repo, session)} does not read back: ${err instanceof Error ? err.message : String(err)}`], checked, notes };
   }
   const all = new Map(stored.map((r) => [r.id, r]));
   const elsewhere = () => false;
   const format = state.harness;
-  if (state.transcript && existsSync12(state.transcript)) {
+  if (state.transcript && existsSync13(state.transcript)) {
     const { saved, since } = readAll(state.transcript, session, state.cursor?.offset, format);
     const n = compare("saved", saved, stored, elsewhere, problems);
     checked.push(`saved: ${n} records of the transcript`);
     let pending = since.length;
-    const dir = join9(state.transcript.replace(/\.jsonl$/, ""), "subagents");
-    for (const file2 of existsSync12(dir) ? readdirSync5(dir).sort() : []) {
+    const dir = join10(state.transcript.replace(/\.jsonl$/, ""), "subagents");
+    for (const file2 of existsSync13(dir) ? readdirSync5(dir).sort() : []) {
       const id = /^agent-([A-Za-z0-9_-]+)\.jsonl$/.exec(file2)?.[1];
       if (!id) continue;
-      const read = readAll(join9(dir, file2), id, state.agents?.[id]?.cursor.offset ?? 0);
+      const read = readAll(join10(dir, file2), id, state.agents?.[id]?.cursor.offset ?? 0);
       pending += read.since.length;
       const mine = agents2.get(id);
       if (!read.saved.length) continue;
@@ -3418,14 +3686,14 @@ function verify(repo, session) {
   const head = lastTurn(stored) ?? stored.at(-1)?.id;
   if (head && format === "codex") {
     const fork = forkRecords(all, stored, head);
-    const lines3 = codexText(fork, all, "/", [], session, /* @__PURE__ */ new Date()).split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    const forked = codexHistory(lines3);
-    if (state.transcript && existsSync12(state.transcript)) {
+    const lines2 = codexText(fork, all, "/", [], session, /* @__PURE__ */ new Date()).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const forked = codexHistory(lines2);
+    if (state.transcript && existsSync13(state.transcript)) {
       const rollout = readLines(state.transcript, state.cursor?.offset);
       const own = rollout.slice(1).map(stable);
-      const tail = lines3.slice(-own.length).map(stable);
+      const tail = lines2.slice(-own.length).map(stable);
       const at = own.findIndex((l, i2) => l !== tail[i2]);
-      if (lines3.length <= own.length || at >= 0) problems.push(`loads: a fork holds the rollout's lines otherwise, from line ${(at < 0 ? 0 : at) + 2}: ${(own[at] ?? "").slice(0, 120)}`);
+      if (lines2.length <= own.length || at >= 0) problems.push(`loads: a fork holds the rollout's lines otherwise, from line ${(at < 0 ? 0 : at) + 2}: ${(own[at] ?? "").slice(0, 120)}`);
       const resumed = codexHistory(rollout);
       const i = resumed.findIndex((l, n) => l !== forked[n]);
       if (i >= 0 || resumed.length !== forked.length) {
@@ -3443,7 +3711,7 @@ function verify(repo, session) {
     const lost = written.filter((r) => !back.has(r.id) || said(back.get(r.id)) !== said(r));
     if (lost.length) problems.push(`loads: ${lost.length} of the ${written.length} messages a fork writes read back otherwise, from: ${describe(lost[0], 80)}`);
     const since = fork.path[0]?.type === "custom" && String(fork.path[0].name ?? "").includes("compact") ? " since the last compaction" : "";
-    if (state.transcript && existsSync12(state.transcript)) {
+    if (state.transcript && existsSync13(state.transcript)) {
       const resumed = canonical(resumeLines(readLines(state.transcript, state.cursor?.offset), head, stored, session));
       const forked = canonical(text2.split("\n").filter(Boolean).map((l) => JSON.parse(l)));
       const at = resumed.findIndex((l, i) => l !== forked[i]);
@@ -3456,7 +3724,9 @@ function verify(repo, session) {
   const ids = /* @__PURE__ */ new Set([...all.keys(), ...[...agents2.values()].flat().map((r) => r.id)]);
   const orphans = [...stored, ...[...agents2.values()].flat()].filter((r) => typeof r.parentId === "string" && !ids.has(r.parentId));
   if (orphans.length) problems.push(`file: ${orphans.length} records have a parent that is not saved, from: ${describe(orphans[0], 80)}`);
-  if (readChecked(repo, session).truncated) problems.push("file: the last save was cut short; what it wrote whole reads back, the rest does not");
+  if (truncated) problems.push("file: the last save was cut short; what it wrote whole reads back, the rest does not");
+  const missing = missingBlobs(repo, [stored, [...agents2.values()]]);
+  if (missing.length) problems.push(`file: ${missing.length} images or other payloads its records name are not in ${blobDir(repo)}, from ${missing[0]}`);
   checked.push(`file: ${stored.length} records, each with its parent`);
   return { session, problems, checked, notes };
 }
@@ -3465,7 +3735,7 @@ function verify(repo, session) {
 var where = (input, session) => repoFor(session, input.cwd ?? process.cwd());
 function inBackground(args, input) {
   if (process.env.BRAID_BACKGROUND === "0") return;
-  const cwd = input?.cwd && existsSync13(input.cwd) ? input.cwd : void 0;
+  const cwd = input?.cwd && existsSync14(input.cwd) ? input.cwd : void 0;
   const env = { ...process.env, ...input ? { BRAID_HOOK_INPUT: JSON.stringify(input) } : {} };
   spawn(process.execPath, [cliPath(), ...args], { detached: true, stdio: "ignore", cwd, env }).unref();
 }
@@ -3477,7 +3747,7 @@ function sessionStart(input) {
   recordSession(session, { transcript });
   const envFile = process.env.CLAUDE_ENV_FILE;
   if (envFile) {
-    const bin = join10(dirname4(dirname4(cliPath())), "bin");
+    const bin = join11(dirname4(dirname4(cliPath())), "bin");
     appendFileSync2(envFile, `export BRAID_SESSION=${session}
 export PATH="${bin}:$PATH"
 `);
@@ -3511,10 +3781,10 @@ function postToolUse(input) {
   const repo = where(input, session);
   const state = loadState(repo, session);
   if (!state || !behind(state, input.transcript_path ?? state.transcript)) return "";
-  const stamp = join10(repo.cache, `${session}.saving`);
-  if (existsSync13(stamp) && Date.now() - statSync4(stamp).mtimeMs < 1e4) return "";
-  mkdirSync6(repo.cache, { recursive: true });
-  writeFileSync7(stamp, "");
+  const stamp = join11(repo.cache, `${session}.saving`);
+  if (existsSync14(stamp) && Date.now() - statSync6(stamp).mtimeMs < 1e4) return "";
+  mkdirSync7(repo.cache, { recursive: true });
+  writeFileSync8(stamp, "");
   inBackground(["hook", "stop", ...input.agent ? ["--agent", input.agent] : [], "--detached"], input);
   return "";
 }
@@ -3527,15 +3797,16 @@ function sessionEnd(input) {
   const v = verify(repo, session);
   const s = loadState(repo, session);
   if (s) saveState(repo, { ...s, verified: { ok: v.problems.length === 0, at: (/* @__PURE__ */ new Date()).toISOString(), ...v.problems.length ? { problems: v.problems } : {} } });
+  if (s && !s.packed && !v.problems.length) inBackground(["repack", "--session", session], input);
   if (v.problems.length) throw new Error(`braid verify ${session} in ${repo.dir}: ${v.problems.join("; ")}`);
   return "";
 }
 
 // src/migrate.ts
-import { existsSync as existsSync14, readdirSync as readdirSync6, readFileSync as readFileSync8 } from "node:fs";
+import { existsSync as existsSync15, readdirSync as readdirSync6, readFileSync as readFileSync8 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
-import { join as join11 } from "node:path";
-var oldHome = () => process.env.BRAID_HOME || join11(homedir7(), ".braid");
+import { join as join12 } from "node:path";
+var oldHome = () => process.env.BRAID_HOME || join12(homedir7(), ".braid");
 function chunks(tree, opts) {
   const files = lsTree(tree, opts).filter((e) => e.type === "blob").sort((a, b) => a.name.localeCompare(b.name));
   return catBlobs(files.map((f) => f.sha), opts).flatMap(parseJsonl);
@@ -3551,13 +3822,13 @@ function readOld(ref, opts) {
 }
 var OBSOLETE = ["code", "published", "withheld", "terms", "edits", "private", "review", "commits", "importedSeq", "conv", "forkFrom", "copied", "first", "pendingMerge", "reparent", "notified"];
 function migrate(home2 = oldHome()) {
-  const store = join11(home2, ".git", "braid", "store");
-  const states = join11(home2, ".git", "braid", "sessions");
-  if (!existsSync14(join11(store, "HEAD"))) return [`nothing to move: ${home2} holds no conversations of braid 0.1`];
+  const store = join12(home2, ".git", "braid", "store");
+  const states = join12(home2, ".git", "braid", "sessions");
+  if (!existsSync15(join12(store, "HEAD"))) return [`nothing to move: ${home2} holds no conversations of braid 0.1`];
   const opts = { gitDir: store };
   const old = (session) => {
-    const file2 = join11(states, `${session}.json`);
-    return existsSync14(file2) ? JSON.parse(readFileSync8(file2, "utf8")) : void 0;
+    const file2 = join12(states, `${session}.json`);
+    return existsSync15(file2) ? JSON.parse(readFileSync8(file2, "utf8")) : void 0;
   };
   const byConv = /* @__PURE__ */ new Map();
   for (const { ref } of forEachRef(["refs/sessions/"], opts)) {
@@ -3567,11 +3838,11 @@ function migrate(home2 = oldHome()) {
   const moved = /* @__PURE__ */ new Map();
   let kept = 0;
   for (const [conv, sessions] of byConv) {
-    const code = [conv, ...sessions.map((s) => s.session)].map((id) => old(id)?.code).find((c) => typeof c === "string" && existsSync14(c));
+    const code = [conv, ...sessions.map((s) => s.session)].map((id) => old(id)?.code).find((c) => typeof c === "string" && existsSync15(c));
     const project = projectOf(code ?? homedir7());
     const repo = repoAt(project);
     for (const { session, ref } of sessions) {
-      if (existsSync14(sessionFile(repo, session)) || (loadState(repo, session)?.chunks ?? 0) > 0) {
+      if (existsSync15(sessionFile(repo, session)) || (loadState(repo, session)?.chunks ?? 0) > 0) {
         kept++;
         continue;
       }
@@ -3585,8 +3856,8 @@ function migrate(home2 = oldHome()) {
       moved.set(project, (moved.get(project) ?? 0) + 1);
     }
   }
-  const notes = [...moved].map(([project, n]) => `moved ${n} session${n === 1 ? "" : "s"} into ${join11(project, ".braid")}`);
-  const ran = new Set([...byConv.values()].flat().map((s) => old(s.session)?.code).filter((c) => typeof c === "string" && existsSync14(c)));
+  const notes = [...moved].map(([project, n]) => `moved ${n} session${n === 1 ? "" : "s"} into ${join12(project, ".braid")}`);
+  const ran = new Set([...byConv.values()].flat().map((s) => old(s.session)?.code).filter((c) => typeof c === "string" && existsSync15(c)));
   for (const code of ran) notes.push(...removeOldGitHooks(code));
   if (kept) notes.push(kept === 1 ? "left 1 session already moved as it is" : `left ${kept} sessions already moved as they are`);
   if (!notes.length) notes.push("nothing to move");
@@ -3594,12 +3865,12 @@ function migrate(home2 = oldHome()) {
   return notes;
 }
 function waitingToMove(home2 = oldHome()) {
-  const states = join11(home2, ".git", "braid", "sessions");
-  if (!existsSync14(join11(home2, ".git", "braid", "store", "HEAD")) || !existsSync14(states)) return false;
+  const states = join12(home2, ".git", "braid", "sessions");
+  if (!existsSync15(join12(home2, ".git", "braid", "store", "HEAD")) || !existsSync15(states)) return false;
   return readdirSync6(states).some((f) => {
     if (!f.endsWith(".json")) return false;
     try {
-      const s = JSON.parse(readFileSync8(join11(states, f), "utf8"));
+      const s = JSON.parse(readFileSync8(join12(states, f), "utf8"));
       return (s.chunks ?? 0) > 0;
     } catch {
       return false;
@@ -3629,11 +3900,11 @@ function render(s, paint = plain) {
 
 // src/statusline.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
-import { existsSync as existsSync15, readFileSync as readFileSync9 } from "node:fs";
-import { join as join12 } from "node:path";
+import { existsSync as existsSync16, readFileSync as readFileSync9 } from "node:fs";
+import { join as join13 } from "node:path";
 function previous(stdin) {
-  const file2 = join12(configDir(), "statusline.json");
-  if (!existsSync15(file2)) return "";
+  const file2 = join13(configDir(), "statusline.json");
+  if (!existsSync16(file2)) return "";
   const { previous: previous2 } = JSON.parse(readFileSync9(file2, "utf8"));
   if (!previous2 || isBraidLine(previous2)) return "";
   const r = spawnSync2("sh", ["-c", previous2], { input: stdin, encoding: "utf8", timeout: 3e3 });
@@ -3665,7 +3936,8 @@ ${ours}` : `${prev} \xB7 ${ours}`;
 var HELP = `braid ${VERSION}: efficient session manager
 
 Saves every Claude Code, Codex and Antigravity CLI session, as it happens, in the project it runs in:
-.braid/sessions/<id>.jsonl, one record per line, in a folder git does not see. Each command
+.braid/sessions/<id>.jsonl.gz, one record per line, each image in it kept once in .braid/blobs,
+in a folder git does not see. Each command
 works on the session it runs in ($BRAID_SESSION, else Claude Code's $CLAUDE_CODE_SESSION_ID or
 Codex's $CODEX_THREAD_ID), or the one named with --session <id>.
 
@@ -3693,6 +3965,9 @@ Codex's $CODEX_THREAD_ID), or the one named with --session <id>.
                               copy of it, with the spec's kickoff as its first prompt
   braid agents                the project's agents, with what each was built from
   braid verify [<session>|--all]   check that a session was saved as it happened and loads back the same
+  braid repack [<session>|--all]   write a session braid saved before 0.6.2 again, with its images in
+                              .braid/blobs, so it reads back in a fraction of the memory; a session's
+                              end does this for it
   braid save                  save this session now (the Stop hook does this after each turn)
     --all                     every session on this machine that ran in this project, in any of its
                               worktrees, as those from before braid was installed
@@ -3712,8 +3987,8 @@ function readStdin() {
 }
 function logError(err) {
   try {
-    mkdirSync7(configDir(), { recursive: true });
-    appendFileSync3(join13(configDir(), "errors.log"), `${(/* @__PURE__ */ new Date()).toISOString()} ${err instanceof Error ? err.stack : String(err)}
+    mkdirSync8(configDir(), { recursive: true });
+    appendFileSync3(join14(configDir(), "errors.log"), `${(/* @__PURE__ */ new Date()).toISOString()} ${err instanceof Error ? err.stack : String(err)}
 `);
   } catch {
   }
@@ -3732,7 +4007,7 @@ function page(text2) {
   const r = spawnSync3(process.env.PAGER || "less", { input: text2, stdio: ["pipe", "inherit", "inherit"], shell: true, env: { LESS: "FRX", ...process.env } });
   if (r.error || r.status === 127) process.stdout.write(text2);
 }
-var named = (repo, session) => {
+var named2 = (repo, session) => {
   const turn = loadState(repo, session)?.turn;
   const prefix = prefixOf(repo, session);
   return turn ? `${prefix}.${turn}` : prefix;
@@ -3742,7 +4017,7 @@ function oneSession(repo, target, current) {
   const found = resolve2(repo, target);
   if (found.length === 1) return { repo, session: found[0].session };
   if (found.length > 1) throw new Error(`${target} matches ${found.length} sessions; name one (braid sessions lists them)`);
-  const elsewhere = knownSessions(target).filter((k) => k.project && existsSync16(join13(k.project, ".braid")));
+  const elsewhere = knownSessions(target).filter((k) => k.project && existsSync17(join14(k.project, ".braid")));
   if (elsewhere.length === 1) return { repo: repoAt(elsewhere[0].project), session: elsewhere[0].session };
   throw new Error(elsewhere.length ? `${target} matches ${elsewhere.length} sessions; name one` : `no session matches ${target}; braid sessions lists them`);
 }
@@ -3814,11 +4089,11 @@ function main(argv) {
         for (const note of migrate()) if (/^(moved|took) /.test(note)) out(`braid: ${note}`);
       }
       const transcript = str("transcript") ?? (current ? transcriptOf(current) : void 0);
-      if (current && transcript && existsSync16(transcript)) {
+      if (current && transcript && existsSync17(transcript)) {
         const repo = here();
         recordSession(current, { transcript });
         const r = save(repo, current, transcript);
-        out(`braid: saved this conversation (${named(repo, current)}), ${r.added} records, in ${sessionFile(repo, current)}`);
+        out(`braid: saved this conversation (${named2(repo, current)}), ${r.added} records, in ${sessionFile(repo, current)}`);
       }
       const earlier = unsaved(process.cwd()).filter((s) => s.session !== current).length;
       if (earlier) out(`braid: ${earlier} earlier session${earlier === 1 ? "" : "s"} of this project on this machine ${earlier === 1 ? "is" : "are"} not saved: braid save --all saves them`);
@@ -3830,7 +4105,7 @@ function main(argv) {
     case "save": {
       if (opts.pending === true) {
         for (const r2 of savePending())
-          out(r2.error ? `braid: ${r2.session.slice(0, 8)} not saved: ${r2.error}` : `braid: saved ${r2.added} records of ${named(r2.repo, r2.session)}, which its agent wrote after braid last saved it`);
+          out(r2.error ? `braid: ${r2.session.slice(0, 8)} not saved: ${r2.error}` : `braid: saved ${r2.added} records of ${named2(r2.repo, r2.session)}, which its agent wrote after braid last saved it`);
         return 0;
       }
       if (opts.all === true) {
@@ -3839,10 +4114,10 @@ function main(argv) {
           out(`braid: no Claude Code, Codex or Antigravity CLI session on this machine ran in ${project}`);
           return 0;
         }
-        const rows = saved.filter((r2) => !r2.error && r2.state && r2.state.chunks > 0).map((r2) => ({ r: r2, name: named(r2.repo, r2.session), title: r2.state?.title ? printable(r2.state.title.text, 50) : "" })).sort((a, b) => a.title.localeCompare(b.title));
+        const rows = saved.filter((r2) => !r2.error && r2.state && r2.state.chunks > 0).map((r2) => ({ r: r2, name: named2(r2.repo, r2.session), title: r2.state?.title ? printable(r2.state.title.text, 50) : "" })).sort((a, b) => a.title.localeCompare(b.title));
         const width = Math.max(0, ...rows.map((x) => x.name.length));
         const fresh = rows.filter((x) => x.r.added > 0).length;
-        out(`braid: ${rows.length} session${rows.length === 1 ? "" : "s"} of ${project}, kept in ${join13(project, ".braid", "sessions")}; ${fresh} saved now, ${rows.length - fresh} up to date already`);
+        out(`braid: ${rows.length} session${rows.length === 1 ? "" : "s"} of ${project}, kept in ${join14(project, ".braid", "sessions")}; ${fresh} saved now, ${rows.length - fresh} up to date already`);
         for (const x of rows) out(`  ${x.name.padEnd(width)}  ${x.title}${x.r.added ? `  (${x.r.added} records saved)` : ""}`);
         for (const r2 of saved.filter((r3) => r3.error)) out(`  ${r2.session.slice(0, 8)}  not saved: ${r2.error}`);
         out("braid log <session> lists a session's turns; braid fork <session> continues it in a new window");
@@ -3864,7 +4139,7 @@ function main(argv) {
         return 0;
       }
       const s = computeStatus(repo, session);
-      out(`braid \xB7 ${named(repo, session)}${state.title ? ` \xB7 ${state.title.text}` : ""}`);
+      out(`braid \xB7 ${named2(repo, session)}${state.title ? ` \xB7 ${state.title.text}` : ""}`);
       if (state.recap) out(`  recap, ${ago(state.recap.at)}: ${state.recap.text}`);
       out(`  kept in ${sessionFile(repo, session)}`);
       if (state.ran && state.ran !== repo.top) out(`  ran in ${state.ran}`);
@@ -3874,31 +4149,31 @@ function main(argv) {
     }
     case "sessions": {
       const repo = here();
-      const rows = allSessions(repo).map((f) => ({ f, state: loadState(repo, f.session), file: sessionFile(repo, f.session) })).filter((x) => x.state && x.state.chunks > 0 && existsSync16(x.file)).map((x) => ({ ...x, at: statSync5(x.file).mtime.toISOString() })).sort((a, b) => b.at.localeCompare(a.at));
+      const rows = allSessions(repo).map((f) => ({ f, state: loadState(repo, f.session), file: sessionFile(repo, f.session) })).filter((x) => x.state && x.state.chunks > 0 && existsSync17(x.file)).map((x) => ({ ...x, at: statSync7(x.file).mtime.toISOString() })).sort((a, b) => b.at.localeCompare(a.at));
       if (rows.length === 0) out(`braid: no saved sessions in ${repo.dir}`);
       for (const { f, state, at } of rows) {
         const where2 = state.ran && state.ran !== repo.top ? `, in ${basename2(state.ran)}` : "";
         const fork = state.forkedFrom ? `, a fork of ${prefixOf(repo, state.forkedFrom.session)}.${state.forkedFrom.turn}` : "";
-        out(`${named(repo, f.session).padEnd(14)} ${(state.title?.text ?? "").slice(0, 50).padEnd(50)} ${(state.brain ? "agent" : state.harness).padEnd(11)} ${ago(at)}${where2}${fork}`);
+        out(`${named2(repo, f.session).padEnd(14)} ${(state.title?.text ?? "").slice(0, 50).padEnd(50)} ${(state.brain ? "agent" : state.harness).padEnd(11)} ${ago(at)}${where2}${fork}`);
       }
       return 0;
     }
     case "log": {
       const { repo, session } = oneSession(here(), args[0], current);
-      const records = readRecords(repo, session);
+      const records = readRecords(repo, session, { lean: true });
       if (!records.length) throw new Error(`${session.slice(0, 8)} is not saved here`);
-      const lines3 = [];
+      const lines2 = [];
       const prefix = prefixOf(repo, session);
       for (const t of turnsOf(records, loadState(repo, session)?.turnsBefore)) {
         if (!t.start) continue;
         if (opts.records === true) {
-          for (const r of t.records.filter(isTurn)) lines3.push(`${`${prefix}.${t.n}`.padEnd(12)}  ${(r.role ?? r.type).padEnd(9)} ${describe(r, 160).split("\n")[0]}`);
+          for (const r of t.records.filter(isTurn)) lines2.push(`${`${prefix}.${t.n}`.padEnd(12)}  ${(r.role ?? r.type).padEnd(9)} ${describe(r, 160).split("\n")[0]}`);
         } else {
           const did = turnDetail(t.records);
-          lines3.push(`${`${prefix}.${t.n}`.padEnd(12)}  ${promptLine(t.start)}${did ? `  (${did})` : ""}`);
+          lines2.push(`${`${prefix}.${t.n}`.padEnd(12)}  ${promptLine(t.start)}${did ? `  (${did})` : ""}`);
         }
       }
-      page(lines3.length ? `${lines3.join("\n")}
+      page(lines2.length ? `${lines2.join("\n")}
 ` : "");
       return 0;
     }
@@ -3917,7 +4192,7 @@ braid fork --new writes another.` : `braid: wrote ${what} as a new ${to.title} s
   ${start(to.resume(r.cwd, r.session), to.promptFlag)}`;
       if (current) {
         const transcript = loadState(repo, current)?.transcript ?? transcriptOf(current);
-        if (transcript && existsSync16(transcript)) save(repo, current, transcript);
+        if (transcript && existsSync17(transcript)) save(repo, current, transcript);
       }
       const m = target ? TURN.exec(target) : null;
       if (m && !(m[1] && resolve2(repo, target).length)) {
@@ -3936,11 +4211,11 @@ braid fork --new writes another.` : `braid: wrote ${what} as a new ${to.title} s
       prompt ??= state.brain?.kickoff;
       const dir = to.agent === "claude-code" && state.harness === "claude-code" && !str("cwd") && !fresh ? launchDir(state.transcript) : void 0;
       if (dir) {
-        const what = session === current ? "this conversation" : named(kept, session);
+        const what = session === current ? "this conversation" : named2(kept, session);
         out([`braid: to branch ${what} into a new window, run in a terminal:`, resume(dir, session), ...session === current ? ["or /branch to branch it in this window. braid saves the branch as a session of its own."] : []].join("\n"));
         return 0;
       }
-      out(wrote(session === current ? "this conversation" : named(kept, session), replay(kept, { session }, to, { cwd: str("cwd"), fresh: fresh || !!state.brain, prompted: !!prompt })));
+      out(wrote(session === current ? "this conversation" : named2(kept, session), replay(kept, { session }, to, { cwd: str("cwd"), fresh: fresh || !!state.brain, prompted: !!prompt })));
       return 0;
     }
     case "export": {
@@ -3948,7 +4223,7 @@ braid fork --new writes another.` : `braid: wrote ${what} as a new ${to.title} s
       if (opts.all === true) {
         const ids = conversations(repo);
         if (!ids.length) out(`braid: no saved sessions in ${repo.dir}`);
-        process.stdout.write(ids.map((id) => exportText(repo, id)).join("\n"));
+        ids.forEach((id, i) => process.stdout.write(`${i ? "\n" : ""}${exportText(repo, id)}`));
         return 0;
       }
       const { repo: kept, session } = oneSession(repo, args[0], current);
@@ -3988,12 +4263,33 @@ braid fork --new writes another.` : `braid: wrote ${what} as a new ${to.title} s
         bad += v.problems.length ? 1 : 0;
         const st = loadState(repo2, id);
         if (st) saveState(repo2, { ...st, verified: { ok: !v.problems.length, at: (/* @__PURE__ */ new Date()).toISOString(), ...v.problems.length ? { problems: v.problems } : {} } });
-        out(`braid verify ${named(repo2, id)}: ${v.problems.length ? `${v.problems.length} problems` : "ok"}`);
+        out(`braid verify ${named2(repo2, id)}: ${v.problems.length ? `${v.problems.length} problems` : "ok"}`);
         for (const p of v.problems) out(`  \u2717 ${p}`);
         for (const c of v.checked) out(`  \u2713 ${c}`);
         for (const n of v.notes) out(`  \xB7 ${n}`);
       }
       return bad ? 1 : 0;
+    }
+    case "repack": {
+      const repo = here();
+      const ids = opts.all === true ? allSessions(repo).filter((f) => {
+        const st = loadState(repo, f.session);
+        return !!st && st.chunks > 0 && !st.packed;
+      }).map((f) => ({ repo, session: f.session })) : [oneSession(repo, args[0], current)];
+      const mb = (n) => n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`;
+      for (const { repo: repo2, session: id } of ids) {
+        const r = withLock(repo2, `save-${id}`, () => {
+          const done = repack(repo2, id);
+          const st = loadState(repo2, id);
+          if (done && st) saveState(repo2, { ...st, packed: true });
+          return done;
+        });
+        out(
+          !r ? `braid repack ${named2(repo2, id)}: stays as it is until its next save` : r.after === r.before ? `braid repack ${named2(repo2, id)}: holds no images` : `braid repack ${named2(repo2, id)}: ${mb(r.before)} \u2192 ${mb(r.after)}, its images in ${blobDir(repo2)}`
+        );
+      }
+      if (!ids.length) out("braid repack: every session here keeps its images in .braid/blobs");
+      return 0;
     }
     case "version":
     case "--version":

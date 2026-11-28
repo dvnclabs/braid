@@ -39,6 +39,8 @@ export interface SessionState {
   turn?: number;
   /** The checkout the session ran in: one of the project's worktrees, or the project itself. */
   ran?: string;
+  /** Every image or other payload the session's records hold is in the project's blobs: so braid 0.6.2 and later save a session, and braid repack writes one saved before. */
+  packed?: boolean;
   /** For a fork braid wrote: the size of the file it wrote, so a fork continued where no hook of braid's ran is told from one nobody opened. */
   written?: number;
 }

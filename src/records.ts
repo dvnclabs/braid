@@ -209,6 +209,29 @@ export function printable(s: string, max: number): string {
 export const nativeLine = (r: Rec): Record<string, unknown> | undefined => (r.native as { records?: Record<string, unknown>[] } | undefined)?.records?.[0];
 
 /**
+ * What braid reads of an agent's line outside forks and braid verify, which
+ * read it whole: whether it is a prompt (isPrompt), a compaction (turns), a
+ * name the user gave, a recap (about), an agy step. A function that reads
+ * another field of the line outside those reads the whole line, or adds the
+ * field here.
+ */
+const READ_OF_LINE = ["type", "subtype", "isMeta", "isCompactSummary", "origin", "step_index", "uuid", "parentUuid", "timestamp", "version"];
+
+/** A record with only what braid reads of its agent's line outside forks and braid verify: the line is most of a record's size. */
+export function slim(r: Rec): Rec {
+  const native = r.native as { source?: string; of?: string; records?: Record<string, unknown>[] } | undefined;
+  if (!native) return r;
+  const line = native.records?.[0];
+  const kept: Record<string, unknown> = {};
+  if (line && typeof line === "object") {
+    for (const k of READ_OF_LINE) if (line[k] !== undefined) kept[k] = line[k];
+    if (line.toolUseResult !== undefined) kept.toolUseResult = {};
+    if (typeof line.content === "string") kept.content = line.content;
+  }
+  return { ...r, native: { ...(native.source ? { source: native.source } : {}), ...(native.of ? { of: native.of } : {}), ...(line ? { records: [kept] } : {}) } };
+}
+
+/**
  * A session's title and latest recap, from its records in order, continuing
  * `prior`: a name the user gave wins over the agent's title, which wins over
  * the first prompt; the newest of each kind wins.

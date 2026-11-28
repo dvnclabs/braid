@@ -12,12 +12,17 @@
 //   rollout, without the context Codex gives again on resuming, is the history
 //   it rebuilds from a fork. An Antigravity CLI session has no such check:
 //   agy resumes from its own database, whose steps braid does not read.
-// - file: the session's file reads back, one record per line, and every
-//   record's parent is in the conversation.
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+// - file: the session's file reads back, one record per line, every
+//   record's parent is in the conversation, and every blob a record names is
+//   in the project's blobs.
+//
+// The transcript's records and lines are compared with each image named, as
+// the store names it, so neither side holds the images in memory.
+import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { claudeCode } from "@leostera/atxf/claude-code";
-import { readAgents, readChecked, readRecords, sessionFile } from "./store.ts";
+import { blobDir, missingBlobs, nameOnly, stash } from "./blobs.ts";
+import { readSession, sessionFile } from "./store.ts";
 import { codexText } from "./harness.ts";
 import { CODEX_CONTEXT, describe, lastTurn, type Rec } from "./records.ts";
 import { forkRecords, forkText, keptUuids, replayedIds, SOURCE_ONLY, type Line } from "./replay.ts";
@@ -46,7 +51,7 @@ function readAll(path: string, id: string, until?: number, format: Format = "cla
   let cursor: Cursor = START;
   for (const [out, limit] of [[saved, until], [since, undefined]] as const) {
     for (let w = readWindow(path, cursor, id, { until: limit }, format); w; w = w.more ? readWindow(path, cursor, id, { until: limit }, format) : undefined) {
-      out.push(...w.records.slice(w.fresh));
+      for (const r of w.records.slice(w.fresh)) out.push(stash(r, nameOnly));
       cursor = w.cursor;
     }
   }
@@ -113,20 +118,42 @@ function compare(what: string, transcript: Rec[], stored: Rec[], elsewhere: (id:
   return transcript.length - missing.length;
 }
 
-/** The lines of a transcript file before byte `until`. */
+/** The lines of a transcript file before byte `until`, each image in them named, read a block at a time: a long transcript is more text than one string holds. */
 function readLines(path: string, until?: number): Line[] {
-  const buf = readFileSync(path);
-  return buf
-    .toString("utf8", 0, Math.min(buf.length, until ?? buf.length))
-    .split("\n")
-    .flatMap((l) => {
-      try {
-        const v = JSON.parse(l) as unknown;
-        return v && typeof v === "object" ? [v as Line] : [];
-      } catch {
-        return [];
+  const end = Math.min(statSync(path).size, until ?? Infinity);
+  const out: Line[] = [];
+  const take = (l: string) => {
+    try {
+      const v = JSON.parse(l) as unknown;
+      if (v && typeof v === "object") out.push(stash(v as Line, nameOnly));
+    } catch {
+      // a partial last line
+    }
+  };
+  const fd = openSync(path, "r");
+  try {
+    const block = Buffer.alloc(8 * 1024 * 1024);
+    let carry: Buffer[] = [];
+    for (let at = 0; at < end; ) {
+      const n = readSync(fd, block, 0, Math.min(block.length, end - at), at);
+      if (n <= 0) break;
+      at += n;
+      const read = block.subarray(0, n);
+      let start = 0;
+      for (let nl = read.indexOf(10); nl !== -1; nl = read.indexOf(10, start)) {
+        carry.push(read.subarray(start, nl));
+        take(Buffer.concat(carry).toString("utf8"));
+        carry = [];
+        start = nl + 1;
       }
-    });
+      // The start of a line the next block ends: copied, as the block is read into again.
+      if (start < n) carry.push(Buffer.from(read.subarray(start)));
+    }
+    if (carry.length) take(Buffer.concat(carry).toString("utf8"));
+  } finally {
+    closeSync(fd);
+  }
+  return out;
 }
 
 const blocksOf = (l: Line): Record<string, unknown>[] => {
@@ -309,9 +336,9 @@ export function verify(repo: Repo, session: string): Verified {
   if (!state || state.chunks === 0) return { session, problems: ["not saved yet"], checked, notes };
   let stored: Rec[];
   let agents: Map<string, Rec[]>;
+  let truncated: boolean;
   try {
-    stored = readRecords(repo, session);
-    agents = readAgents(repo, session);
+    ({ records: stored, agents, truncated } = readSession(repo, session));
   } catch (err) {
     return { session, problems: [`file: ${sessionFile(repo, session)} does not read back: ${err instanceof Error ? err.message : String(err)}`], checked, notes };
   }
@@ -392,7 +419,9 @@ export function verify(repo: Repo, session: string): Verified {
   const ids = new Set([...all.keys(), ...[...agents.values()].flat().map((r) => r.id)]);
   const orphans = [...stored, ...[...agents.values()].flat()].filter((r) => typeof r.parentId === "string" && !ids.has(r.parentId));
   if (orphans.length) problems.push(`file: ${orphans.length} records have a parent that is not saved, from: ${describe(orphans[0]!, 80)}`);
-  if (readChecked(repo, session).truncated) problems.push("file: the last save was cut short; what it wrote whole reads back, the rest does not");
+  if (truncated) problems.push("file: the last save was cut short; what it wrote whole reads back, the rest does not");
+  const missing = missingBlobs(repo, [stored, [...agents.values()]]);
+  if (missing.length) problems.push(`file: ${missing.length} images or other payloads its records name are not in ${blobDir(repo)}, from ${missing[0]}`);
   checked.push(`file: ${stored.length} records, each with its parent`);
   return { session, problems, checked, notes };
 }

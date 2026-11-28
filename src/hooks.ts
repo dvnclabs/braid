@@ -111,6 +111,8 @@ export function sessionEnd(input: HookInput): string {
   const v = verify(repo, session);
   const s = loadState(repo, session);
   if (s) saveState(repo, { ...s, verified: { ok: v.problems.length === 0, at: new Date().toISOString(), ...(v.problems.length ? { problems: v.problems } : {}) } });
+  // A session braid saved before 0.6.2, its images in its records: written again with them in blobs, in the background.
+  if (s && !s.packed && !v.problems.length) inBackground(["repack", "--session", session], input);
   // Logged by the hook runner; the status line shows ⚠ braid verify when the session is resumed.
   if (v.problems.length) throw new Error(`braid verify ${session} in ${repo.dir}: ${v.problems.join("; ")}`);
   return "";

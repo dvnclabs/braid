@@ -14,10 +14,11 @@ import { ago, describe, isTurn, printable, promptLine } from "./records.ts";
 import { configDir, repoAt, repoFor, type Repo } from "./repo.ts";
 import { save, saveAll, savePending, unsaved } from "./save.ts";
 import { cliPath, init, setup } from "./setup.ts";
-import { loadState, saveState } from "./state.ts";
+import { loadState, saveState, withLock } from "./state.ts";
 import { computeStatus } from "./status.ts";
 import { statusline } from "./statusline.ts";
-import { readRecords, sessionFile } from "./store.ts";
+import { readRecords, repack, sessionFile } from "./store.ts";
+import { blobDir } from "./blobs.ts";
 import { findTurn, TURN, turnDetail, turnName, turnsOf } from "./turns.ts";
 import { agents, conversations, create, exportText, prefixOf } from "./brain.ts";
 import { verify } from "./verify.ts";
@@ -26,7 +27,8 @@ import { VERSION } from "./version.ts";
 const HELP = `braid ${VERSION}: efficient session manager
 
 Saves every Claude Code, Codex and Antigravity CLI session, as it happens, in the project it runs in:
-.braid/sessions/<id>.jsonl, one record per line, in a folder git does not see. Each command
+.braid/sessions/<id>.jsonl.gz, one record per line, each image in it kept once in .braid/blobs,
+in a folder git does not see. Each command
 works on the session it runs in ($BRAID_SESSION, else Claude Code's $CLAUDE_CODE_SESSION_ID or
 Codex's $CODEX_THREAD_ID), or the one named with --session <id>.
 
@@ -54,6 +56,9 @@ Codex's $CODEX_THREAD_ID), or the one named with --session <id>.
                               copy of it, with the spec's kickoff as its first prompt
   braid agents                the project's agents, with what each was built from
   braid verify [<session>|--all]   check that a session was saved as it happened and loads back the same
+  braid repack [<session>|--all]   write a session braid saved before 0.6.2 again, with its images in
+                              .braid/blobs, so it reads back in a fraction of the memory; a session's
+                              end does this for it
   braid save                  save this session now (the Stop hook does this after each turn)
     --all                     every session on this machine that ran in this project, in any of its
                               worktrees, as those from before braid was installed
@@ -277,7 +282,7 @@ function main(argv: string[]): number {
     }
     case "log": {
       const { repo, session } = oneSession(here(), args[0], current);
-      const records = readRecords(repo, session);
+      const records = readRecords(repo, session, { lean: true });
       if (!records.length) throw new Error(`${session.slice(0, 8)} is not saved here`);
       const lines: string[] = [];
       const prefix = prefixOf(repo, session);
@@ -349,7 +354,8 @@ function main(argv: string[]): number {
       if (opts.all === true) {
         const ids = conversations(repo);
         if (!ids.length) out(`braid: no saved sessions in ${repo.dir}`);
-        process.stdout.write(ids.map((id) => exportText(repo, id)).join("\n"));
+        // One session at a time: a project's conversations together can be more than memory holds.
+        ids.forEach((id, i) => process.stdout.write(`${i ? "\n" : ""}${exportText(repo, id)}`));
         return 0;
       }
       const { repo: kept, session } = oneSession(repo, args[0], current);
@@ -398,6 +404,27 @@ function main(argv: string[]): number {
         for (const n of v.notes) out(`  · ${n}`);
       }
       return bad ? 1 : 0;
+    }
+    case "repack": {
+      // Sessions saved before braid 0.6.2, their images in their records: written again with the images in blobs.
+      const repo = here();
+      const ids = opts.all === true ? allSessions(repo).filter((f) => { const st = loadState(repo, f.session); return !!st && st.chunks > 0 && !st.packed; }).map((f) => ({ repo, session: f.session })) : [oneSession(repo, args[0], current)];
+      const mb = (n: number) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`);
+      for (const { repo, session: id } of ids) {
+        const r = withLock(repo, `save-${id}`, () => {
+          const done = repack(repo, id);
+          const st = loadState(repo, id);
+          if (done && st) saveState(repo, { ...st, packed: true });
+          return done;
+        });
+        out(
+          !r ? `braid repack ${named(repo, id)}: stays as it is until its next save`
+          : r.after === r.before ? `braid repack ${named(repo, id)}: holds no images`
+          : `braid repack ${named(repo, id)}: ${mb(r.before)} → ${mb(r.after)}, its images in ${blobDir(repo)}`,
+        );
+      }
+      if (!ids.length) out("braid repack: every session here keeps its images in .braid/blobs");
+      return 0;
     }
     case "version":
     case "--version":

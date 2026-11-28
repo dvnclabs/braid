@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fromAgy } from "../src/antigravity.ts";
-import { about, ago, isPrompt, parseJsonl, printable, promptLine, type Rec } from "../src/records.ts";
+import { randomBytes } from "node:crypto";
+import { adopt, keepIn, nameOnly, stash, unstash, unstashText } from "../src/blobs.ts";
+import { about, ago, isPrompt, parseJsonl, printable, promptLine, slim, type Rec } from "../src/records.ts";
 import { patchedFiles, turnDetail, turnsOf } from "../src/turns.ts";
 import { redactString } from "../src/redact.ts";
-import { projectOf, repoFor } from "../src/repo.ts";
+import { projectOf, repoAt, repoFor } from "../src/repo.ts";
 import { recordSession } from "../src/registry.ts";
 import { spawnSync } from "node:child_process";
 import { colors, render, type Status } from "../src/status.ts";
@@ -240,4 +242,65 @@ test("agy's hook input, in its own words, as braid's: the conversation is the se
   assert.deepEqual(fromAgy({ ...common, hookEventName: "PostToolUse", error: "", stepIdx: 2, toolCall: { id: "call_4521913847117534764", name: "run_command", args: {} } }), braid);
   assert.deepEqual(fromAgy({ ...common, hookEventName: "Stop", continuationActive: false, error: "", executionNum: 0, fullyIdle: true, terminationReason: "NO_TOOL_CALL" }), { ...braid, idle: true });
   assert.deepEqual(fromAgy({ ...common, hookEventName: "Stop", fullyIdle: false }), braid);
+});
+
+test("a payload of 4 KB or more is kept once, as its bytes, and named in its place; a fork gets it back; signatures, short text and what is not base64 stay", () => {
+  const repo = repoAt(mkdtempSync(join(tmpdir(), "braid-blobs-")));
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), randomBytes(6000)]).toString("base64");
+  const seal = randomBytes(9000).toString("base64");
+  const rec = {
+    type: "message",
+    id: "m1",
+    content: [
+      { type: "image", source: { type: "base64", media_type: "image/png", data: png } },
+      { type: "image_url", url: `data:image/png;base64,${png}` },
+      { type: "thinking", thinking: "…", signature: seal },
+      { type: "text", text: "short" },
+      // Not base64 that encodes back to itself: stays.
+      { type: "text", text: "A".repeat(5001) },
+    ],
+    native: { records: [{ toolUseResult: { file: { base64: png } } }] },
+  } as Rec;
+  const named = stash(rec, keepIn(repo));
+  const content = named.content as { source?: { data: string }; url?: string; signature?: string; text?: string }[];
+  const name = content[0]!.source!.data;
+  assert.match(name, /^braid-blob:[0-9a-f]{64}\.png$/);
+  assert.equal(content[1]!.url, `data:image/png;base64,${name}`, "in a data URL, after its prefix");
+  assert.equal(content[2]!.signature, seal, "a signature stays with what it signs");
+  assert.equal(content[4]!.text, rec.content && (rec.content as { text?: string }[])[4]!.text);
+  assert.deepEqual(readdirSync(join(repo.dir, "blobs")), [name.slice("braid-blob:".length)], "the same image, kept once");
+  assert.equal(readFileSync(join(repo.dir, "blobs", name.slice("braid-blob:".length))).toString("base64"), png);
+  assert.equal(stash(named, keepIn(repo)), named, "named records are given back as they are");
+  assert.deepEqual(stash(rec, nameOnly), named, "named alike without keeping, to compare");
+  assert.deepEqual(unstash(named, [repo]), rec, "the payloads back, as they were");
+  assert.equal(unstashText(`${JSON.stringify(named)}\n`, [repo]), `${JSON.stringify(rec)}\n`);
+  // A name no project keeps stays as it is, as text that only reads like one.
+  const stray = { text: "braid-blob:0000000000000000000000000000000000000000000000000000000000000000.png" };
+  assert.deepEqual(unstash(stray, [repo]), stray);
+  // Another project gets the blobs of records copied from this one.
+  const other = repoAt(mkdtempSync(join(tmpdir(), "braid-blobs-")));
+  adopt(other, [named], [repo]);
+  assert.deepEqual(unstash(named, [other]), rec);
+});
+
+test("a lean read keeps what braid reads of each line: the same turns, prompts, title and recap as the whole lines", () => {
+  const dir = mkdtempSync(join(tmpdir(), "braid-lean-"));
+  const session = "5b0e2c1a-7f3d-4c2e-9a61-0d8e4b2f6c13";
+  const t = new Transcript(dir, session);
+  t.user("Plan the release.");
+  t.toolCall("Read", { file_path: "/work/a.ts" }, "toolu_1", "export const a = 1;");
+  t.add("user", { role: "user", content: [{ type: "text", text: "Base directory for this skill: /skills/x" }] }, { isMeta: true });
+  t.system("away_summary", "We planned the release.");
+  t.assistant("Planned.");
+  t.add("user", { role: "user", content: "<task-notification>done</task-notification>" }, { origin: { kind: "task-notification" } });
+  t.user("Ship it.");
+  t.assistant("Shipped.");
+  t.raw({ type: "custom-title", customTitle: "Release", sessionId: session });
+  const records = readWindow(t.path, START, session)!.records;
+  const lean = records.map(slim);
+  const shape = (rs: Rec[]) => turnsOf(rs).map((x) => [x.n, x.start?.id ?? null, x.records.length]);
+  assert.deepEqual(shape(lean), shape(records));
+  assert.deepEqual(lean.map(isPrompt), records.map(isPrompt));
+  assert.deepEqual(about(lean), about(records));
+  assert.ok(JSON.stringify(lean).length < JSON.stringify(records).length, "and smaller");
 });

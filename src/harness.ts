@@ -5,9 +5,11 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { codex } from "@leostera/atxf/codex";
+import { unstashText } from "./blobs.ts";
 import { AGENT as AGY, agyDb, agyTranscript, copyConversation, stepOf } from "./antigravity.ts";
 import { asCodexShowed, braidOf, forModel, sourceOf, type Rec } from "./records.ts";
 import { forkText, keptUuids, linear, ownLine, rewrite, shellWord, type ForkRecords, type Line } from "./replay.ts";
+import type { Repo } from "./repo.ts";
 import type { Format } from "./transcript.ts";
 
 export interface Written {
@@ -27,8 +29,8 @@ export interface Harness {
   title: string;
   /** The model provider this agent talks to: reasoning only its models wrote goes back to it. */
   provider: string;
-  /** Writes a fork as session `session` of this agent's, in `cwd`, with paths moved by `pairs`. */
-  write(fork: ForkRecords, all: Map<string, Rec>, cwd: string, pairs: [string, string][], session: string): Written;
+  /** Writes a fork as session `session` of this agent's, in `cwd`, with paths moved by `pairs`, and the payloads its records name from `from`'s blobs. */
+  write(fork: ForkRecords, all: Map<string, Rec>, cwd: string, pairs: [string, string][], session: string, from: Repo): Written;
   /** The file of session `session`, when this agent already has it where it would resume it from `cwd`. */
   existing(session: string, cwd: string): string | undefined;
   /** The command that continues a session written here, in a terminal. */
@@ -135,11 +137,11 @@ export const CLAUDE_CODE: Harness = {
   agent: "claude-code",
   title: "Claude Code",
   provider: "anthropic",
-  write(fork, _all, cwd, pairs, session) {
+  write(fork, _all, cwd, pairs, session, from) {
     const text = forkText(fork, session, cwd, pairs);
     const file = claudeFile(session, cwd);
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, text);
+    writeFileSync(file, unstashText(text, [from]));
     return { session, file, lines: text.split("\n").filter(Boolean).length };
   },
   existing: (session, cwd) => (existsSync(claudeFile(session, cwd)) ? claudeFile(session, cwd) : undefined),
@@ -240,14 +242,14 @@ export const CODEX: Harness = {
   agent: "codex",
   title: "Codex",
   provider: "openai",
-  write(fork, all, cwd, pairs, session) {
+  write(fork, all, cwd, pairs, session, from) {
     const now = new Date();
     const text = codexText(fork, all, cwd, pairs, session, now);
     const dir = join(codexHome(), "sessions", String(now.getFullYear()), pad(now.getMonth() + 1), pad(now.getDate()));
     mkdirSync(dir, { recursive: true });
     const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
     const file = join(dir, `rollout-${stamp}-${session}.jsonl`);
-    writeFileSync(file, text);
+    writeFileSync(file, unstashText(text, [from]));
     return { session, file, lines: text.split("\n").filter(Boolean).length };
   },
   existing(session) {

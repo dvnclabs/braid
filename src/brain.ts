@@ -14,7 +14,7 @@ import { recordSession } from "./registry.ts";
 import type { Repo } from "./repo.ts";
 import { writeRecords } from "./save.ts";
 import { loadState, newState, saveState, withLock, type SessionState } from "./state.ts";
-import { readRecords } from "./store.ts";
+import { firstRecord, readRecords } from "./store.ts";
 import { TURN, turnAt, turnsOf } from "./turns.ts";
 
 /** What `braid create` takes: the agent's turns, written or copied from a session, and what it does when it starts. */
@@ -94,6 +94,8 @@ export function create(repo: Repo, name: string, path: string, where: Where): { 
   for (const s of spec.sources ?? []) sources.add(s);
 
   const records: Rec[] = [];
+  // The projects of the sessions turns are copied from, whose blobs their records name.
+  const from: Repo[] = [];
   const say = (role: "user" | "assistant", text: string) =>
     records.push({ type: "message", id: randomUUID(), time: now, role, content: role === "user" ? text : [{ type: "text", text }] });
   for (const t of spec.turns) {
@@ -104,6 +106,7 @@ export function create(repo: Repo, name: string, path: string, where: Where): { 
       const turn = turnAt(at.repo, at.session, Number(m[2]));
       if (!turn) throw new Error(`${t.copy}: no such turn; braid log lists a session's turns`);
       for (const r of copied(turn.turn.records)) records.push({ ...r, id: randomUUID() });
+      from.push(turn.repo);
       sources.add(`${prefixOf(turn.repo, turn.session)}.${turn.turn.n}`);
     } else {
       say("user", t.user);
@@ -126,7 +129,7 @@ export function create(repo: Repo, name: string, path: string, where: Where): { 
       sources: [...sources],
       at: now,
     };
-    const added = writeRecords(repo, state, linked, { time: now, title: name });
+    const added = writeRecords(repo, state, linked, { time: now, title: name }, from);
     saveState(repo, state);
     recordSession(session, { project: repo.top });
     return { session, state, added, fresh: !prior, before: prior?.turn ?? 0 };
@@ -165,7 +168,7 @@ function lines(r: Rec): string[] {
 export function exportText(repo: Repo, session: string, after = 0): string {
   const state = loadState(repo, session);
   const prefix = prefixOf(repo, session);
-  const records = readRecords(repo, session);
+  const records = readRecords(repo, session, { lean: true });
   const day = (iso: unknown) => (typeof iso === "string" ? iso.slice(0, 16).replace("T", " ") : "");
   const head = `# ${prefix}${state?.title && !state.brain ? ` · ${state.title.text}` : ""} · ${state?.brain ? "agent" : state?.harness ?? "session"} · ${day(records[0]?.time)}`;
   const out = [head];
@@ -184,7 +187,7 @@ export function conversations(repo: Repo): string[] {
     .flatMap(({ session }) => {
       const state = loadState(repo, session);
       if (!state || state.chunks === 0 || state.brain) return [];
-      const first = readRecords(repo, session)[0]?.time;
+      const first = firstRecord(repo, session)?.time;
       return [{ session, first: typeof first === "string" ? first : "" }];
     })
     .sort((a, b) => a.first.localeCompare(b.first))

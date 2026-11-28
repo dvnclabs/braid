@@ -66,7 +66,7 @@ export function turnAt(repo: Repo, session: string, n: number): { repo: Repo; se
   const state = loadState(repo, session);
   const before = state?.turnsBefore ?? 0;
   if (state?.forkedFrom && n <= before) return turnAt(repoFor(state.forkedFrom.session, repo.top), state.forkedFrom.session, n);
-  const turn = turnsOf(readRecords(repo, session), before).find((t) => t.n === n && t.start);
+  const turn = turnsOf(readRecords(repo, session, { lean: true }), before).find((t) => t.n === n && t.start);
   return turn && { repo, session, turn };
 }
 

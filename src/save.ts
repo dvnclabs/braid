@@ -90,11 +90,11 @@ export function save(repo: Repo, session: string, transcript?: string, opts: { a
 
     // A rewritten file, or a session saved before braid kept cursors, is read again from the start, keeping only unsaved records.
     // A session saved before braid kept titles: once, from what it holds.
-    if (state.chunks > 0 && !state.title) Object.assign(state, about(readRecords(repo, session), state));
+    if (state.chunks > 0 && !state.title) Object.assign(state, about(readRecords(repo, session, { lean: true }), state));
     const rewritten = state.cursor ? !intact(path, state.cursor) : state.chunks > 0;
     let cursor = rewritten || !state.cursor ? START : state.cursor;
     // A rewritten file is read again from the start: its first copies of each record are the saved ones.
-    const unseen = rewritten ? unsavedOf(readRecords(repo, session)) : undefined;
+    const unseen = rewritten ? unsavedOf(readRecords(repo, session, { lean: true })) : undefined;
     let added = 0;
 
     // The lines after the cursor: the window's overlap was read by the save before.
@@ -122,7 +122,7 @@ export function save(repo: Repo, session: string, transcript?: string, opts: { a
     // A fork braid wrote before it noted those: once, from the session it forks.
     const unnumbered = state.chunks > 0 && !!state.forkedFrom && state.turnsBefore === undefined;
     if (state.chunks > 0 && (firstSave || state.turn === undefined || unnumbered)) {
-      const records = readRecords(repo, session);
+      const records = readRecords(repo, session, { lean: true });
       if (unnumbered) state.turnsBefore = leftOut(repo, state.forkedFrom!, records);
       state.turn = (state.turnsBefore ?? 0) + records.filter(startsTurn).length;
       saveState(repo, state);
@@ -131,8 +131,8 @@ export function save(repo: Repo, session: string, transcript?: string, opts: { a
   });
 }
 
-/** Appends the records of one window to the session's file, and returns how many it wrote. */
-function writeChunk(repo: Repo, state: SessionState, fresh: Rec[], nativeHeader: Record<string, unknown> | undefined, agents: Map<string, NewAgent>): number {
+/** Appends the records of one window to the session's file, and returns how many it wrote. `from`: the projects records read from other sessions came from. */
+function writeChunk(repo: Repo, state: SessionState, fresh: Rec[], nativeHeader: Record<string, unknown> | undefined, agents: Map<string, NewAgent>, from: Repo[] = []): number {
   const session = state.session;
   const first = state.chunks === 0;
   for (const r of fresh) {
@@ -170,7 +170,8 @@ function writeChunk(repo: Repo, state: SessionState, fresh: Rec[], nativeHeader:
   }
   if (out.length === 0 && agentRecords.size === 0) return 0;
 
-  appendRecords(repo, session, out, agentRecords);
+  appendRecords(repo, session, out, agentRecords, from);
+  if (first) state.packed = true;
   state.last = fresh.at(-1)?.id ?? state.last;
   state.head = lastTurn(out) ?? state.head;
   if (state.turn !== undefined) state.turn += out.filter(startsTurn).length;
@@ -200,7 +201,7 @@ function collectAgents(repo: Repo, state: SessionState, path: string): Map<strin
     const prior = state.agents[id];
     const rescan = !!prior && !intact(fp, prior.cursor);
     const st = rescan || !prior ? { cursor: START, linked: prior?.linked } : prior;
-    const unseen = rescan ? unsavedOf(readAgents(repo, state.session).get(id) ?? []) : undefined;
+    const unseen = rescan ? unsavedOf(readAgents(repo, state.session, { lean: true }).get(id) ?? []) : undefined;
     const records: Rec[] = [];
     for (let w = readWindow(fp, st.cursor, id); w; w = w.more ? readWindow(fp, st.cursor, id) : undefined) {
       const fresh = unseen ? w.records.slice(w.fresh).filter(unseen) : w.records.slice(w.fresh);
@@ -230,7 +231,7 @@ function collectAgents(repo: Repo, state: SessionState, path: string): Map<strin
 function toolCallRecord(repo: Repo, state: SessionState, out: Rec[], id: string | undefined): string | undefined {
   if (!id) return undefined;
   const holds = (r: Rec) => Array.isArray(r.content) && (r.content as { type?: string; id?: string }[]).some((b) => b?.type === "tool_call" && b.id === id);
-  return (out.find(holds) ?? readRecords(repo, state.session).findLast(holds))?.id;
+  return (out.find(holds) ?? readRecords(repo, state.session, { lean: true }).findLast(holds))?.id;
 }
 
 /**
@@ -238,14 +239,14 @@ function toolCallRecord(repo: Repo, state: SessionState, out: Rec[], id: string 
  * whose own file of the fork holds only what the fork adds, as Antigravity
  * CLI's. The fork's saves then read the agent's file from its start.
  */
-export function seed(repo: Repo, state: SessionState, records: Rec[]): void {
-  writeRecords(repo, state, records, { time: records[0]?.time });
+export function seed(repo: Repo, state: SessionState, records: Rec[], from: Repo[] = []): void {
+  writeRecords(repo, state, records, { time: records[0]?.time }, from);
   state.cursor = START;
 }
 
-/** Appends records braid wrote, read from no agent's file, as an agent's turns; `header` starts a new file. */
-export function writeRecords(repo: Repo, state: SessionState, records: Rec[], header: Record<string, unknown>): number {
-  return writeChunk(repo, state, records, header, new Map());
+/** Appends records braid wrote, read from no agent's file, as an agent's turns; `header` starts a new file. `from`: the projects of the sessions they were read from. */
+export function writeRecords(repo: Repo, state: SessionState, records: Rec[], header: Record<string, unknown>, from: Repo[] = []): number {
+  return writeChunk(repo, state, records, header, new Map(), from);
 }
 
 /** Registers a session with its transcript and the checkout it runs in, without saving anything yet. */
