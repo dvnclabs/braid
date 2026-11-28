@@ -11,6 +11,7 @@ import type { Found } from "./load.ts";
 import { about, asCodexShowed, braidOf, contextPath, forModel, lastTurn, type Rec } from "./records.ts";
 import type { Harness } from "./harness.ts";
 import { locate, type Repo } from "./repo.ts";
+import { seed } from "./save.ts";
 import { loadState, newState, saveState } from "./state.ts";
 import { startsTurn } from "./turns.ts";
 
@@ -250,17 +251,20 @@ export function replay(repo: Repo, found: Found, to: Harness, opts: { cwd?: stri
   const derived = uuidFor(`braid fork ${found.session} ${head} ${to.agent} ${cwd}`);
   // The fork is kept in the project it runs in, as any session is, and saved there as a session of its own, its history included.
   const target = locate(cwd);
-  const continued = (loadState(target, derived)?.chunks ?? 0) > 0;
+  // Continued: saved from the agent's own file of it, not only the history braid may start a fork's file with.
+  const prior = loadState(target, derived);
+  const continued = !!prior && prior.chunks > 0 && prior.cursor?.offset !== 0;
   const before = opts.fresh || (opts.prompted && continued) ? undefined : to.existing(derived, cwd);
   if (before) return { session: derived, file: before, cwd, records: 0, existing: true };
   // A fork that was continued, saved, and its file then removed keeps its id: this one is another.
   const session = opts.fresh || continued ? randomUUID() : derived;
-  const { file, lines } = to.write(fork, all, cwd, pairs, session);
+  const { file, lines, records } = to.write(fork, all, cwd, pairs, session);
   const state = loadState(target, session) ?? newState(session, file, to.agent);
+  if (records && state.chunks === 0) seed(target, state, records);
   const upTo = own.findIndex((r) => r.id === head);
   const turn = own.slice(0, upTo + 1).filter(startsTurn).length;
   state.forkedFrom = { session: found.session, turn };
-  state.written = statSync(file).size;
+  state.written = existsSync(file) ? statSync(file).size : 0;
   // Until its first save counts the turns of its own file, a fork stands at the turn it forks from.
   state.turn = turn;
   // The fork is about what its source was about at the turn it forks from; from the newest, as it is now.

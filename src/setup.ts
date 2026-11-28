@@ -1,10 +1,11 @@
 // braid init: once per machine, a `braid` command, braid's part of Claude
-// Code's status line, and its hooks in Codex. Each project's .braid folder is
-// made the first time a session there is saved.
+// Code's status line, and its hooks in Codex and Antigravity CLI. Each
+// project's .braid folder is made the first time a session there is saved.
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { agyHooksFile, agyInstalled } from "./antigravity.ts";
 import { gitMaybe } from "./git.ts";
 import { configDir, ensureStore, locate } from "./repo.ts";
 import { shellWord } from "./replay.ts";
@@ -85,6 +86,35 @@ function codexHooks(bin: string, undo: boolean): string[] {
 }
 
 /**
+ * braid's hooks in Antigravity CLI's hooks.json, when agy is on this machine,
+ * as an entry of their own named `braid`: SessionStart registers a
+ * conversation and saves what crashed sessions left unsaved, PostToolUse saves
+ * a turn as it goes, and Stop saves each turn and, when nothing is left to
+ * run, does what SessionEnd does in the other agents. `undo` takes the entry
+ * out. Other entries stay as they are.
+ */
+function agyHooks(bin: string, undo: boolean): string[] {
+  if (!agyInstalled()) return [];
+  const file = agyHooksFile();
+  let config: unknown = {};
+  try {
+    if (existsSync(file)) config = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    config = undefined;
+  }
+  if (!config || typeof config !== "object" || Array.isArray(config)) return [`left ${file} alone: it is not a JSON object, so braid cannot add its hooks to it`];
+  const { braid: had, ...others } = config as Record<string, unknown>;
+  if (undo && had === undefined) return [];
+  const hook = (name: string, timeout: number) => ({ type: "command", command: `${shellWord(bin)} hook ${name} --agent antigravity`, timeout });
+  const braid = { SessionStart: [hook("session-start", 15)], PostToolUse: [{ matcher: "*", hooks: [hook("post-tool-use", 10)] }], Stop: [hook("stop", 30)] };
+  const text = JSON.stringify(undo ? others : { ...others, braid }, null, 2) + "\n";
+  if (existsSync(file) && readFileSync(file, "utf8") === text) return [];
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, text);
+  return undo ? [`took braid's hooks out of ${file}`] : [`added braid's hooks to ${file}, so braid saves Antigravity CLI sessions too; agy lists them under /hooks`];
+}
+
+/**
  * braid 0.1's git hooks in a repository, taken out, and the hooks they ran
  * first (kept as <hook>.local) put back. Hooks a hook manager runs, through
  * core.hooksPath, are left to it.
@@ -107,7 +137,7 @@ export function removeOldGitHooks(cwd: string): string[] {
 /** Whether a status line command is braid's own, wherever that braid is installed. */
 export const isBraidLine = (command?: string): boolean => !!command && /(^|[/\s"'])braid(\.mjs)?["']? statusline\s*$/.test(command.trim());
 
-/** Per machine: a `braid` command on PATH, braid's part in Claude Code's status line, and its hooks in Codex. `undo` restores the previous status line and takes the hooks out. */
+/** Per machine: a `braid` command on PATH, braid's part in Claude Code's status line, and its hooks in Codex and agy. `undo` restores the previous status line and takes the hooks out. */
 export function setup(opts: { undo?: boolean } = {}): string[] {
   const notes: string[] = [];
   const settingsFile = settingsPath();
@@ -120,7 +150,8 @@ export function setup(opts: { undo?: boolean } = {}): string[] {
     if (prev.previous) settings.statusLine = { type: "command", command: prev.previous, ...(prev.refreshInterval ? { refreshInterval: prev.refreshInterval } : {}) };
     else delete settings.statusLine;
     writeFileSync(settingsFile, JSON.stringify(settings, null, 2) + "\n");
-    return [`restored the previous status line in ${settingsFile}`, ...codexHooks(join(homedir(), ".local", "bin", "braid"), true)];
+    const bin = join(homedir(), ".local", "bin", "braid");
+    return [`restored the previous status line in ${settingsFile}`, ...codexHooks(bin, true), ...agyHooks(bin, true)];
   }
 
   writePointer();
@@ -141,7 +172,7 @@ export function setup(opts: { undo?: boolean } = {}): string[] {
     writeFileSync(settingsFile, JSON.stringify(settings, null, 2) + "\n");
     notes.push(`status line set in ${settingsFile}${current?.command ? "; braid runs your previous one first" : ""}`);
   }
-  notes.push(...codexHooks(join(bin, "braid"), false));
+  notes.push(...codexHooks(join(bin, "braid"), false), ...agyHooks(join(bin, "braid"), false));
   return notes;
 }
 

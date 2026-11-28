@@ -1,24 +1,26 @@
-// Reading an agent's transcript incrementally: a Claude Code session, or a
-// Codex rollout. Each save converts only the lines written since the previous
-// save, plus an overlap before them so that references across the boundary
-// resolve, and never more than a bounded window at once, so a transcript of
-// any size saves in bounded memory.
+// Reading an agent's transcript incrementally: a Claude Code session, a Codex
+// rollout, or an Antigravity CLI transcript. Each save converts only the lines
+// written since the previous save, plus an overlap before them so that
+// references across the boundary resolve, and never more than a bounded window
+// at once, so a transcript of any size saves in bounded memory.
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import { claudeCode } from "@leostera/atxf/claude-code";
 import { codex } from "@leostera/atxf/codex";
+import { agyRecords } from "./antigravity.ts";
 import type { Rec } from "./records.ts";
 
 /** The agents whose transcripts braid reads. */
-export type Format = "claude-code" | "codex";
+export type Format = "claude-code" | "codex" | "antigravity";
 
-/** The agent that wrote a transcript, from its first line: Codex starts a rollout with the session's metadata. */
+/** The agent that wrote a transcript, from its first line: Codex starts a rollout with the session's metadata, and agy each line with its step. */
 export function formatOf(path: string | undefined): Format | undefined {
   if (!path || !existsSync(path)) return undefined;
   const fd = openSync(path, "r");
   try {
     const head = readAt(fd, 0, 4096).toString("utf8");
     if (!head.trim()) return undefined;
+    if (/^\{"step_index":/.test(head)) return "antigravity";
     return /^\{[^\n]*"type"\s*:\s*"session_meta"/.test(head) ? "codex" : "claude-code";
   } finally {
     closeSync(fd);
@@ -234,6 +236,11 @@ export function readWindow(
       const at = records.findIndex((r) => codexLine(r.id) > base + before);
       fresh = at < 0 ? records.length : at;
       header = t.header as unknown as Record<string, unknown>;
+    } else if (format === "antigravity") {
+      // One record per line, named after its step, so a line reads the same in any window.
+      records = agyRecords(text, base, session);
+      fresh = firstAfter(records, before);
+      header = { time: records[0]?.time };
     } else {
       const t = claudeCode.toAtxf(text, { integrity: false });
       records = nativeIds(renumber(t.records as unknown as Rec[], base, session));

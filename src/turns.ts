@@ -58,7 +58,7 @@ export function findTurn(repo: Repo, found: Found, n: number): Turn | undefined 
   return t && lastTurn(t.records) ? { found, n, until: t.records.at(-1)!.id } : undefined;
 }
 
-const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "edit", "write"]);
+const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "edit", "write", "write_file"]);
 
 /** The files a patch in Codex's format adds, updates, deletes or moves to. */
 export function patchedFiles(patch: string): string[] {
@@ -87,7 +87,8 @@ export function turnStats(records: Rec[]): { files: number; calls: number } {
     for (const b of r.content as Call[]) {
       if (b?.type !== "tool_call") continue;
       calls++;
-      const path = b.arguments?.file_path ?? b.arguments?.path ?? b.arguments?.notebook_path;
+      // agy's tools name a path as Path.
+      const path = b.arguments?.file_path ?? b.arguments?.path ?? b.arguments?.notebook_path ?? b.arguments?.Path;
       if (EDITS.has(String(b.name)) && typeof path === "string") files.add(path);
       // Codex edits files with patches, which name each file in a header.
       for (const f of patchedFiles(patchText(b))) files.add(f);

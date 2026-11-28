@@ -6,9 +6,9 @@
 </p>
 <p align="center"><a href="https://dvnclabs.github.io/braid/">dvnclabs.github.io/braid</a></p>
 
-**Efficient session manager.** braid saves every Claude Code and Codex session as it happens, in the project it runs in, as plain files you can read and search. You can go back to any turn and continue it in a new window, in either agent.
+**Efficient session manager.** braid saves every Claude Code, Codex and Antigravity CLI session as it happens, in the project it runs in, as plain files you can read and search. You can go back to any turn and continue it in a new window, in Claude Code or Codex, or, for an Antigravity CLI session, in agy.
 
-> **v0.4, for Claude Code and Codex.** Sessions are kept in each project's `.braid` folder, one compressed, self-contained file each, and nothing leaves your machine. Version 0.1 kept them in a git repository of braid's own and could share them through a code repository's remote; that design is on the [`git-sharing`](https://github.com/dvnclabs/braid/tree/git-sharing) branch. See [Status of v0.4](docs/design.md#status-of-v04).
+> **v0.5, for Claude Code, Codex and Antigravity CLI.** Sessions are kept in each project's `.braid` folder, one compressed, self-contained file each, and nothing leaves your machine. Version 0.1 kept them in a git repository of braid's own and could share them through a code repository's remote; that design is on the [`git-sharing`](https://github.com/dvnclabs/braid/tree/git-sharing) branch. See [Status of v0.5](docs/design.md#status-of-v05).
 
 ## Install
 
@@ -20,9 +20,9 @@ You need Node 22 or later, or [bun](https://bun.sh), and git. In Claude Code:
 /braid:init
 ```
 
-`/braid:init` installs the `braid` command and braid's part of the status line, and saves the conversation you run it in, from its first turn. From then on braid saves every session after each turn. `braid save --all` saves the project's sessions from before then: every Claude Code and Codex session on the machine that ran in the project, in any of its worktrees. braid init also moves conversations braid 0.1 kept in `~/.braid` into the projects they ran in.
+`/braid:init` installs the `braid` command and braid's part of the status line, and saves the conversation you run it in, from its first turn. From then on braid saves every session after each turn. `braid save --all` saves the project's sessions from before then: every Claude Code, Codex and Antigravity CLI session on the machine that ran in the project, in any of its worktrees. braid init also moves conversations braid 0.1 kept in `~/.braid` into the projects they ran in.
 
-When Codex is on the machine, `braid init` also adds braid's hooks to `~/.codex/hooks.json`, so braid saves Codex sessions the same way. Codex runs a new hook only once you trust it: open `/hooks` in Codex once and trust braid's four. Without Claude Code, clone this repository and run `sh bin/braid init` in a terminal.
+When Codex is on the machine, `braid init` also adds braid's hooks to `~/.codex/hooks.json`, so braid saves Codex sessions the same way. Codex runs a new hook only once you trust it: open `/hooks` in Codex once and trust braid's four. When Antigravity CLI (`agy`) is on the machine, `braid init` also adds braid's hooks to `~/.gemini/config/hooks.json`, as an entry named `braid` next to any others, which `/hooks` in agy lists. If you install agy later, run `braid init` again to add them. `braid init --undo` takes them out of both. Without Claude Code, clone this repository and run `sh bin/braid init` in a terminal.
 
 ## Where sessions are kept
 
@@ -37,7 +37,7 @@ A project is a git repository's main checkout, so every worktree of it saves int
 
 ## Use
 
-Work with Claude Code or Codex as usual. The status line shows the session braid is saving and what it is about:
+Work with Claude Code, Codex or Antigravity CLI as usual. In Claude Code, the status line shows the session braid is saving and what it is about:
 
 ```
 braid · 5b0e2c1a.12 · Webhook retries
@@ -60,7 +60,9 @@ $ braid log
 
 `/braid:fork 5b0e2c1a.2`, or `.2` for the session you are in, gives you the command to continue the conversation from the end of that turn, in a new window. The fork's file holds turns 1 and 2 too, so it continues the numbering: its first new turn is `.3`. In place of the id, the name you gave a session with `/rename` works too, as in `cache-work.2`. A prompt, last, is the fork's first message, however long: `braid fork .2 "try a TTL cache instead"`. `/braid:fork` alone branches the conversation as it is now, and `braid log --records` lists every record under its turn.
 
-**Claude Code and Codex.** A session is braid's own, whichever agent wrote it, and it continues in either. `braid fork --to codex` writes this conversation, or `braid fork <session> --to codex` another, as a new Codex session, and gives you `cd <dir> && codex resume <id>`. `braid fork <session> --to claude-code` writes a Codex session as a new Claude Code session; a fork continues in the agent you ask from, unless you name another. Asking for the same fork again gives back the session it wrote, and `--new` writes another. Each agent gets the conversation as the other's model read it: messages, tool calls and their results. Reasoning stays behind, since only the provider that wrote it can read it back, and so does each agent's own bookkeeping, so a session that goes to the other agent and back keeps the conversation without those.
+**Claude Code and Codex.** A session is braid's own, whichever agent wrote it, and it continues in either. `braid fork --to codex` writes this conversation, or `braid fork <session> --to codex` another, as a new Codex session, and gives you `cd <dir> && codex resume <id>`. `braid fork <session> --to claude-code` writes a Codex or Antigravity CLI session as a new Claude Code session; a fork continues in the agent you ask from, unless you name another. Asking for the same fork again gives back the session it wrote, and `--new` writes another. Each agent gets the conversation as the other's model read it: messages, tool calls and their results. Reasoning stays behind, since only the provider that wrote it can read it back, and so does each agent's own bookkeeping, so a session that goes to the other agent and back keeps the conversation without those.
+
+**Antigravity CLI.** `braid fork <session> --to antigravity` (or `--to agy`) continues an agy session in agy, from its end or the end of any turn, and gives you `cd <dir> && agy --conversation <id>`. agy resumes a conversation only from its own store, protobuf steps in SQLite that Google does not document. braid cannot write that store yet, so it copies agy's record of the conversation up to the fork's turn under a new id. Only a session agy wrote forks into agy, and a session of another agent's stops with a message that says so. An agy session forks into Claude Code and Codex like any other. braid does not yet know which session a command run inside agy belongs to, so name the session in commands you run there: `braid log <session>`, `braid fork <session>.<n>`.
 
 **Come back.** When you resume a session, or open a fork of one, braid shows what it is about: `braid · 5b0e2c1a.12 · Webhook retries`. In Codex, which writes no recaps, it adds Claude Code's latest recap of the session too. `braid status` shows both, where the session is kept, the worktree it ran in and what it was forked from, and `braid sessions` lists every session of the project.
 
@@ -77,7 +79,7 @@ Asking in plain language works too: "fork this from turn 4 into Codex".
 `braid verify` checks a session the way `git fsck` checks a repository, and braid runs it by itself when each session ends:
 
 - **saved**: every record of the transcript, and of each subagent's, up to where the last save stopped, is in the session's file with the same content and in the same order. Lines written since, as in a session still running, are noted for the next save.
-- **loads**: a fork written from the session's file holds, line for line, what Claude Code reads to resume the transcript: the messages and tool calls, the results of parallel calls, notes and files attached to them, messages typed while the agent worked, what a compaction kept, and the session's settings. For a Codex session, the history Codex rebuilds is the same from the fork as from the rollout.
+- **loads**: a fork written from the session's file holds, line for line, what Claude Code reads to resume the transcript: the messages and tool calls, the results of parallel calls, notes and files attached to them, messages typed while the agent worked, what a compaction kept, and the session's settings. For a Codex session, the history Codex rebuilds is the same from the fork as from the rollout. An Antigravity CLI session gets only the other two checks, since agy resumes from its own database, not from the transcript.
 - **file**: the file reads back, and every record's parent is saved
 
 ```
@@ -92,7 +94,7 @@ braid verify 9e36aa15.41: ok
 
 ## How it works
 
-braid's hooks in Claude Code and Codex save each turn when it ends: they read only what the agent wrote since the last save, convert it with ATXF's converters, and append it to the session's file. During a long turn, braid also saves in the background after tool calls, at most every ten seconds. When an agent crashes or is force-quit before its hooks run, the next session to start on the machine saves what it wrote, so everything the agent wrote to its transcript ends up in braid's file. A fork writes the conversation as the target agent writes its own sessions, so the agent resumes it as it resumes its own. braid calls no model of its own. [docs/design.md](docs/design.md) covers the model, storage, turns, forks and the format.
+braid's hooks in Claude Code, Codex and Antigravity CLI save each turn when it ends: they read only what the agent wrote since the last save, convert it with ATXF's converters (agy's with braid's own), and append it to the session's file. During a long turn, braid also saves in the background after tool calls, at most every ten seconds. When an agent crashes or is force-quit before its hooks run, the next session to start on the machine saves what it wrote, so everything the agent wrote to its transcript ends up in braid's file. A fork writes the conversation as the target agent writes its own sessions, so the agent resumes it as it resumes its own. braid calls no model of its own. [docs/design.md](docs/design.md) covers the model, storage, turns, forks and the format.
 
 ## Development
 

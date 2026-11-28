@@ -3,12 +3,12 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writ
 import { join } from "node:path";
 import { ensureStore, type Repo } from "./repo.ts";
 import type { About } from "./records.ts";
-import type { Cursor } from "./transcript.ts";
+import type { Cursor, Format } from "./transcript.ts";
 
 export interface SessionState {
   session: string;
   /** The agent the session runs in, whose transcript braid reads. */
-  harness: "claude-code" | "codex";
+  harness: Format;
   transcript?: string;
   /** Where the previous save stopped reading the transcript. */
   cursor?: Cursor;

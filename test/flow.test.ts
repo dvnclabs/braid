@@ -1,12 +1,14 @@
-// End to end: braid's hooks save Claude Code and Codex sessions in the project's .braid folder, and the
-// CLI forks, merges, logs and checks them. Every step goes through the CLI.
+// End to end: braid's hooks save Claude Code, Codex and Antigravity CLI sessions in the project's .braid folder,
+// and the CLI forks, merges, logs and checks them. Every step goes through the CLI.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { gunzipSync as gunzip, gzipSync as gzip } from "node:zlib";
-import { braid, clone, must, Rollout, run, sandbox, saved, Transcript } from "./helpers.ts";
+import { codex } from "@leostera/atxf/codex";
+import { agyDb, agyHome, agyIndex, agyLines, braid, clone, must, Rollout, run, sandbox, saved, Transcript } from "./helpers.ts";
 
 const ALICE = "5b0e2c1a-7f3d-4c2e-9a61-0d8e4b2f6c13";
 const BOB = "01a1bc3e-e950-7c4b-9e7a-62f0e9a7c418";
@@ -285,7 +287,7 @@ test("a session continues in Codex: braid fork --to codex writes what the model 
   const now = braid(s.env, repo, ["fork", "--to", "codex", "--cwd", elsewhere], undefined, { CODEX_HOME: codexHome, BRAID_SESSION: ALICE });
   assert.equal(now.status, 0, now.stderr);
   assert.match(now.stdout, /^braid: wrote this conversation as a new Codex session/);
-  assert.match(braid(s.env, repo, ["fork", "5b0e2c1a", "--to", "gemini"]).stderr, /braid writes sessions for claude-code and codex, not gemini/);
+  assert.match(braid(s.env, repo, ["fork", "5b0e2c1a", "--to", "gemini"]).stderr, /braid writes sessions for claude-code, codex and antigravity, not gemini/);
 });
 
 test("a session that ended right after compacting continues from the compaction, in Claude Code and in Codex", () => {
@@ -1147,4 +1149,196 @@ test("braid's launcher runs it with Node 22 or later, else bun; with neither, ho
   const direct = spawnSync("sh", [launcher, "version"], { env: s.env, encoding: "utf8" }).stdout;
   assert.match(direct, /^\d+\.\d+\.\d+\n$/);
   assert.equal(spawnSync(shim, ["version"], { env: s.env, encoding: "utf8" }).stdout, direct);
+});
+
+/** The lines of an agy transcript in test/fixtures, as agy wrote them, with personal paths taken out. */
+const agyFixture = (name: string): string[] => readFileSync(join(import.meta.dirname, "fixtures", "antigravity", name), "utf8").trim().split("\n");
+
+test("Antigravity CLI sessions save as they happen, from braid's hooks in agy, which braid init adds to agy's hooks.json next to others", () => {
+  const s = sandbox();
+  const repo = clone(s, "pia", "pia@example.com");
+  must(s.env, repo, "git", ["commit", "--quiet", "--allow-empty", "-m", "initial"]);
+  const home = s.env.HOME!;
+  mkdirSync(agyHome(home), { recursive: true });
+  const hooksFile = join(home, ".gemini", "config", "hooks.json");
+  mkdirSync(dirname(hooksFile), { recursive: true });
+  // A hook of the user's own, which braid leaves as it is.
+  const mine = { notify: { Stop: [{ type: "command", command: "notify-me", timeout: 5 }] } };
+  writeFileSync(hooksFile, JSON.stringify(mine));
+  assert.match(braid(s.env, repo, ["init"]).stdout, /added braid's hooks to \S+\/\.gemini\/config\/hooks\.json, so braid saves Antigravity CLI sessions too; agy lists them under \/hooks/);
+  type Hook = { command: string; timeout: number };
+  const commands = () => {
+    const { braid: ours, ...others } = JSON.parse(readFileSync(hooksFile, "utf8"));
+    const line = (h: Hook) => `${h.command.replace(/^\S+\/\.local\/bin\/braid /, "braid ")} ${h.timeout}`;
+    return { others, ours: ours && { start: ours.SessionStart.map(line), tool: ours.PostToolUse.map((g: { matcher: string; hooks: Hook[] }) => `${g.matcher} ${g.hooks.map(line).join()}`), stop: ours.Stop.map(line) } };
+  };
+  const installed = { start: ["braid hook session-start --agent antigravity 15"], tool: ["* braid hook post-tool-use --agent antigravity 10"], stop: ["braid hook stop --agent antigravity 30"] };
+  assert.deepEqual(commands(), { others: mine, ours: installed });
+  // Set up again, braid's hooks are there once; undone, the user's own stay.
+  assert.doesNotMatch(braid(s.env, repo, ["init"]).stdout, /hooks\.json/);
+  assert.deepEqual(commands(), { others: mine, ours: installed });
+  assert.match(braid(s.env, repo, ["init", "--undo"]).stdout, /took braid's hooks out of \S+\/\.gemini\/config\/hooks\.json/);
+  assert.deepEqual(commands(), { others: mine, ours: undefined });
+  // A file that is not JSON is left as it is.
+  writeFileSync(hooksFile, "{ notify: ");
+  assert.match(braid(s.env, repo, ["init"]).stdout, /left \S+\/hooks\.json alone: it is not a JSON object, so braid cannot add its hooks to it/);
+  assert.equal(readFileSync(hooksFile, "utf8"), "{ notify: ");
+  writeFileSync(hooksFile, JSON.stringify(mine));
+  braid(s.env, repo, ["init"]);
+
+  // agy gives a hook camelCase input that names the transcript. It writes the prompt before SessionStart runs.
+  const ID = "bd5d712a-5a9d-4a23-a4dd-8981bfae9eb8";
+  const lines = agyFixture("headless.jsonl");
+  const transcriptPath = agyLines(home, ID, lines.slice(0, 1));
+  const hook = (name: string, event: object, extra: NodeJS.ProcessEnv = {}) =>
+    braid(s.env, repo, ["hook", name, "--agent", "antigravity"], JSON.stringify({ artifactDirectoryPath: join(agyHome(home), "brain", ID), conversationId: ID, cwd: repo, lastUserInput: "Run the command.", modelName: "gemini-4-hydrogen-high", transcriptPath, workspacePaths: [repo], ...event }), extra);
+  const start = hook("session-start", { hookEventName: "SessionStart" });
+  assert.deepEqual([start.status, start.stdout], [0, ""]);
+  agyLines(home, ID, lines.slice(1, 3));
+  const tool = hook("post-tool-use", { hookEventName: "PostToolUse", error: "", stepIdx: 2, toolCall: { id: "call_4521913847117534764", name: "run_command", args: {} } });
+  assert.deepEqual([tool.status, tool.stdout], [0, ""]);
+  agyLines(home, ID, lines.slice(3));
+  // A Stop with nothing left to run saves the turn, then saves and checks the session in the background, as SessionEnd does in the other agents.
+  const stateFile = join(repo, ".braid", "sessions", `${ID}.json`);
+  assert.equal(hook("stop", { hookEventName: "Stop", fullyIdle: true, terminationReason: "NO_TOOL_CALL", continuationActive: false, error: "" }, { BRAID_BACKGROUND: "1" }).stdout, "");
+  for (let i = 0; i < 100 && !JSON.parse(readFileSync(stateFile, "utf8")).verified; i++) spawnSync("sleep", ["0.1"]);
+  assert.equal(JSON.parse(readFileSync(stateFile, "utf8")).verified?.ok, true);
+
+  assert.equal(braid(s.env, repo, ["log", ID]).stdout, "bd5d712a.1    Run the command: echo probe >> notes.txt, then say done.  (1 tool call)\n");
+  const records = braid(s.env, repo, ["log", ID, "--records"]).stdout.split("\n").filter(Boolean).map((l) => l.replace(/^\S+\s+/, ""));
+  assert.deepEqual(records.map((l) => l.slice(0, 50)), [
+    "user      Run the command: echo probe >> notes.txt",
+    "assistant → run_command echo probe >> notes.txt",
+    "tool      Created At: 2026-11-27T15:24:43-08:00 Co",
+    "assistant done",
+  ]);
+  assert.match(braid(s.env, repo, ["sessions"]).stdout, /^bd5d712a\.1 +Run the command: echo probe >> notes\.txt, then say +antigravity +just now$/m);
+  const v = braid(s.env, repo, ["verify", "--session", ID]);
+  assert.equal(v.stdout, "braid verify bd5d712a.1: ok\n  ✓ saved: 4 records of the transcript\n  ✓ file: 5 records, each with its parent\n");
+});
+
+test("an Antigravity CLI session from before braid is found in agy's index; it forks into Claude Code and Codex, and into agy as a copy of its conversation up to the turn; other sessions do not fork into agy", () => {
+  const s = sandbox();
+  const repo = realpathSync(clone(s, "quinn", "quinn@example.com"));
+  must(s.env, repo, "git", ["commit", "--quiet", "--allow-empty", "-m", "initial"]);
+  const home = s.env.HOME!;
+  const ID = "128db661-3227-4ad2-9603-a4cae42df805";
+  const OTHER = "26d6fda5-b09a-4d40-86ae-596cfe5b8c37";
+  const elsewhere = join(s.root, "elsewhere");
+  mkdirSync(elsewhere);
+  const lines = agyFixture("session.jsonl");
+  agyLines(home, ID, lines);
+  agyLines(home, OTHER, agyFixture("headless.jsonl"));
+  // agy's index names the workspace of each conversation.
+  agyIndex(home, [[ID, repo], [OTHER, elsewhere]]);
+  assert.match(braid(s.env, repo, ["init"]).stdout, /^braid: 1 earlier session of this project on this machine is not saved: braid save --all saves them$/m);
+  // Saved in windows of a few steps, as a long transcript is.
+  const all = braid(s.env, repo, ["save", "--all"], undefined, { BRAID_WINDOW_BYTES: "4000" });
+  assert.match(all.stdout, /; 1 saved now, 0 up to date already\n {2}128db661\.4 +List the files here.* {2}\(21 records saved\)\n/);
+  assert.deepEqual(braid(s.env, repo, ["log", ID]).stdout.split("\n").filter(Boolean).map((l) => l.replace(/ +/g, " ")), [
+    "128db661.1 List the files here, read README.md, then create notes.txt containing the word hello. (1 file edited, 3 tool calls)",
+    "128db661.2 Append the word world to notes.txt on a new line, then run cat notes.txt and tell me the output. (1 file edited, 2 tool calls)",
+    "128db661.3 /compact",
+    "128db661.4 What is in notes.txt? Answer from memory only.",
+  ]);
+  assert.match(braid(s.env, repo, ["status", "--session", ID]).stdout, /^braid · 128db661\.4 · List the files here/);
+  const sessions = braid(s.env, repo, ["sessions"]).stdout;
+  assert.match(sessions, /^128db661\.4 +List the files here.* antigravity +just now$/m);
+  assert.doesNotMatch(sessions, /26d6fda5/, "a conversation of another folder is not this project's");
+  const v = braid(s.env, repo, ["verify", "--session", ID]);
+  assert.equal(v.stdout, "braid verify 128db661.4: ok\n  ✓ saved: 20 records of the transcript\n  ✓ file: 21 records, each with its parent\n");
+
+  // Into Claude Code from turn 2: what was said, each batch of calls before its results, agy's thinking left with Google.
+  const there = join(s.root, "there");
+  mkdirSync(there);
+  const claudeFile = (out: string) => join(home, ".claude", "projects", realpathSync(there).replace(/[^A-Za-z0-9]/g, "-"), `${/claude --resume (\S+)$/m.exec(out)![1]}.jsonl`);
+  const kind = (l: string) => /^(call \S+ \S+|result [^:]+|user|assistant|note)/.exec(l)![1];
+  const toClaude = braid(s.env, repo, ["fork", "128db661.2", "--to", "claude-code", "--cwd", there]);
+  assert.equal(toClaude.status, 0, toClaude.stderr);
+  const said = claudeSaid(claudeFile(toClaude.stdout));
+  assert.deepEqual(said.map(kind), [
+    "user",
+    "call agy-2-0 run_command",
+    "call agy-2-1 read_file",
+    "result agy-2-0",
+    "result agy-2-1",
+    "call agy-5-0 write_file",
+    "result agy-5-0",
+    "assistant",
+    "user",
+    "call agy-9-0 write_file",
+    "result agy-9-0",
+    "call agy-11-0 run_command",
+    "result agy-11-0",
+    "assistant",
+  ]);
+  assert.equal(said[0], "user: List the files here, read README.md, then create notes.txt containing the word hello.");
+  assert.match(said[2]!, /^call agy-2-1 read_file \{"Path":"\/home\/dev\/agy-probe\/README\.md"\}$/, "a tool's name and arguments as agy gave them");
+  const claudeLines = readFileSync(claudeFile(toClaude.stdout), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(claudeLines.map((l, i) => l.parentUuid === (i ? claudeLines[i - 1].uuid : null)), claudeLines.map(() => true), "one chain, as Claude Code resumes it");
+  assert.doesNotMatch(JSON.stringify(claudeLines), /"thinking"/);
+  // From its newest turn: the compaction's summary, then the turn after it.
+  const after = braid(s.env, repo, ["fork", "128db661", "--to", "claude-code", "--cwd", there]);
+  const compacted = readFileSync(claudeFile(after.stdout), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(compacted.map((l) => (l.isCompactSummary ? "summary" : l.type)), ["summary", "user", "assistant"]);
+
+  // Into Codex, the same conversation, as Codex keeps one.
+  const codexHome = join(s.root, "codex");
+  const toCodex = braid(s.env, repo, ["fork", "128db661.2", "--to", "codex", "--cwd", there], undefined, { CODEX_HOME: codexHome });
+  assert.equal(toCodex.status, 0, toCodex.stderr);
+  const rollout = readFileSync(join(codexHome, "sessions", readdirSync(join(codexHome, "sessions"), { recursive: true }).map(String).find((f) => f.endsWith(".jsonl"))!), "utf8");
+  const items = rollout.trim().split("\n").map((l) => JSON.parse(l)).slice(1).map(({ payload: p }) => (p.type === "message" ? p.role : p.type === "function_call" ? `call ${p.call_id} ${p.name}` : p.type === "function_call_output" ? `result ${p.call_id}` : p.type));
+  assert.deepEqual(items, said.map(kind));
+  assert.equal(codex.toAtxf(rollout).records.filter((r) => r.type === "message" && r.role === "tool").length, 5, "Codex reads each result as the answer to its call");
+
+  // Into agy: a copy of agy's own database, read while agy holds it open, cut at the step that ends turn 2.
+  const agyStore = agyDb(home, ID, lines.length);
+  const toAgy = braid(s.env, repo, ["fork", "128db661.2", "--to", "agy", "--cwd", repo]);
+  agyStore.close();
+  assert.equal(toAgy.status, 0, toAgy.stderr);
+  const fork = /agy --conversation (\S+)$/m.exec(toAgy.stdout)![1]!;
+  assert.equal(toAgy.stdout, `braid: wrote the conversation up to 128db661.2 as a new Antigravity CLI session. To continue it in a new window, run in a terminal:\n  cd ${repo} && agy --conversation ${fork}\n`);
+  const copyFile = join(agyHome(home), "conversations", `${fork}.db`);
+  const copy = new DatabaseSync(copyFile, { readOnly: true });
+  const rows = (sql: string) => copy.prepare(sql).all().map((r) => ({ ...r }));
+  assert.deepEqual(rows("SELECT idx FROM steps ORDER BY idx").map((r) => r.idx), [...Array(15).keys()], "the steps up to the fork's head, step 14");
+  assert.deepEqual(rows("SELECT trajectory_id, cascade_id FROM trajectory_meta"), [{ trajectory_id: "ec34abd5-b053-4e62-801a-882243b1fdf5", cascade_id: fork }], "named as the new conversation");
+  assert.deepEqual([rows("SELECT idx FROM gen_metadata").length, rows("SELECT idx FROM executor_metadata").length], [7, 4]);
+  copy.close();
+  assert.equal(statSync(copyFile).mode & 0o777, 0o600, "private, as agy keeps its own");
+  const source = new DatabaseSync(join(agyHome(home), "conversations", `${ID}.db`), { readOnly: true });
+  assert.equal(source.prepare("SELECT count(*) AS n FROM steps").get()!.n, 20, "the conversation forked from is as it was");
+  source.close();
+  // agy writes the fork's transcript from the step after the fork's head, so braid's file of it starts with the history.
+  const named = (out: string) => out.split("\n").filter(Boolean).map((l) => l.replace(/ +/g, " "));
+  const f = fork.slice(0, 8);
+  assert.deepEqual(named(braid(s.env, repo, ["log", fork]).stdout).map((l) => l.split(" ")[0]), [`${f}.1`, `${f}.2`]);
+  const forkTranscript = agyLines(home, fork, [
+    JSON.stringify({ step_index: 15, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-11-28T10:00:00Z", content: "<USER_REQUEST>\nNow delete notes.txt.\n</USER_REQUEST>" }),
+    JSON.stringify({ step_index: 16, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-11-28T10:00:01Z", model: "gemini-4-hydrogen-high", content: "Deleted." }),
+  ]);
+  braid(s.env, repo, ["hook", "stop", "--agent", "antigravity"], JSON.stringify({ conversationId: fork, transcriptPath: forkTranscript, cwd: repo, hookEventName: "Stop", fullyIdle: false }));
+  assert.deepEqual(named(braid(s.env, repo, ["log", fork]).stdout), [
+    `${f}.1 List the files here, read README.md, then create notes.txt containing the word hello. (1 file edited, 3 tool calls)`,
+    `${f}.2 Append the word world to notes.txt on a new line, then run cat notes.txt and tell me the output. (1 file edited, 2 tool calls)`,
+    `${f}.3 Now delete notes.txt.`,
+  ]);
+  assert.match(braid(s.env, repo, ["status", "--session", fork]).stdout, /\n {2}a fork of 128db661\.2\n/);
+  assert.equal(braid(s.env, repo, ["verify", "--session", fork]).stdout, `braid verify ${f}.3: ok\n  ✓ saved: 2 records of the transcript\n  ✓ file: 18 records, each with its parent\n`);
+  // Asked for again, the fork is the same conversation; with a prompt, another, which agy starts with the prompt.
+  assert.match(braid(s.env, repo, ["fork", "128db661.2", "--to", "agy", "--cwd", repo]).stdout, new RegExp(`^braid: the conversation up to 128db661\\.2 is already an Antigravity CLI session, from an earlier fork\\.[\\s\\S]*&& agy --conversation ${fork}\\n`));
+  const prompted = /agy --conversation (\S+) -i 'Delete it again\.'\n$/.exec(braid(s.env, repo, ["fork", "128db661.2", "--to", "agy", "--cwd", repo, "Delete it again."]).stdout);
+  assert.ok(prompted && prompted[1] !== fork);
+
+  // Another agent's session does not fork into agy, which resumes only what it wrote itself.
+  const t = new Transcript(s.root, ALICE, repo);
+  t.user("Plan the cache.");
+  t.assistant("An LRU.");
+  braid(s.env, repo, ["hook", "stop"], JSON.stringify({ session_id: ALICE, transcript_path: t.path, cwd: repo }));
+  const foreign = braid(s.env, repo, ["fork", "5b0e2c1a", "--to", "antigravity"]);
+  assert.equal(foreign.status, 1);
+  assert.equal(
+    foreign.stderr,
+    "braid: a fork into Antigravity CLI must be a conversation agy wrote, and this one holds records of claude-code: agy resumes from a store of its own, protobuf steps in SQLite that Google does not document, which braid can copy but not yet write. Forking other agents' sessions into agy is planned.\n",
+  );
 });

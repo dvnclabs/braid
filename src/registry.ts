@@ -4,6 +4,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { Format } from "./transcript.ts";
 
 export interface Entry {
   transcript?: string;
@@ -73,7 +74,7 @@ function codexDays(): string[] {
 export interface OnMachine {
   session: string;
   transcript: string;
-  agent: "claude-code" | "codex";
+  agent: Format;
   cwd: string;
 }
 

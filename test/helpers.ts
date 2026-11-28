@@ -1,8 +1,10 @@
-// Test helpers: an isolated home, a bare remote, clones, and Claude Code transcripts.
+// Test helpers: an isolated home, a bare remote, clones, and Claude Code, Codex and Antigravity CLI sessions.
 import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 
 const CLI = resolve(import.meta.dirname, "..", "src", "cli.ts");
@@ -234,4 +236,45 @@ export class Rollout {
     this.line("token_usage_record", { total_token_usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 } });
     this.line("event_msg", { type: "task_complete", turn_id: `turn-${this.n}` });
   }
+}
+
+/** Antigravity CLI's folder in a home. */
+export const agyHome = (home: string): string => join(home, ".gemini", "antigravity-cli");
+
+/** Appends lines to the transcript agy writes for conversation `id`, and returns its path. */
+export function agyLines(home: string, id: string, lines: string[]): string {
+  const path = join(agyHome(home), "brain", id, ".system_generated", "logs", "transcript_full.jsonl");
+  mkdirSync(dirname(path), { recursive: true });
+  appendFileSync(path, lines.map((l) => `${l}\n`).join(""));
+  return path;
+}
+
+/**
+ * The database agy keeps for conversation `id`, in WAL mode as agy keeps it: its trajectory, a row per step, and
+ * metadata rows numbered on their own, as agy numbers a row per model call and per turn. Returned open, with what it
+ * wrote still in the write-ahead log, as while agy runs.
+ */
+export function agyDb(home: string, id: string, steps: number): DatabaseSync {
+  const file = join(agyHome(home), "conversations", `${id}.db`);
+  mkdirSync(dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
+  db.exec("CREATE TABLE `trajectory_meta` (`trajectory_id` text,`cascade_id` text,`trajectory_type` integer,`source` integer,PRIMARY KEY (`trajectory_id`))");
+  db.exec("CREATE TABLE `steps` (`idx` integer,`step_type` integer NOT NULL DEFAULT 0,`status` integer NOT NULL DEFAULT 0,`step_payload` blob,PRIMARY KEY (`idx`))");
+  db.exec("CREATE TABLE `gen_metadata` (`idx` integer,`data` blob,`size` integer NOT NULL DEFAULT 0,PRIMARY KEY (`idx`))");
+  db.exec("CREATE TABLE `executor_metadata` (`idx` integer,`data` blob,PRIMARY KEY (`idx`))");
+  db.prepare("INSERT INTO trajectory_meta VALUES (?, ?, 4, 17)").run("ec34abd5-b053-4e62-801a-882243b1fdf5", id);
+  for (let i = 0; i < steps; i++) db.prepare("INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, 15, 3, ?)").run(i, Buffer.from(`step ${i}`));
+  for (let i = 0; i < 7; i++) db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(i, Buffer.from(`model call ${i}`));
+  for (let i = 0; i < 4; i++) db.prepare("INSERT INTO executor_metadata (idx, data) VALUES (?, ?)").run(i, Buffer.from(`turn ${i}`));
+  return db;
+}
+
+/** agy's index of its conversations, each with the workspace it ran in. */
+export function agyIndex(home: string, conversations: [id: string, workspace: string][]): void {
+  mkdirSync(agyHome(home), { recursive: true });
+  const db = new DatabaseSync(join(agyHome(home), "conversation_summaries.db"));
+  db.exec("CREATE TABLE IF NOT EXISTS `conversation_summaries` (`conversation_id` text,`title` text NOT NULL DEFAULT \"\",`workspace_uris` text NOT NULL,PRIMARY KEY (`conversation_id`))");
+  for (const [id, workspace] of conversations) db.prepare("INSERT INTO conversation_summaries (conversation_id, workspace_uris) VALUES (?, ?)").run(id, JSON.stringify([pathToFileURL(workspace).href]));
+  db.close();
 }

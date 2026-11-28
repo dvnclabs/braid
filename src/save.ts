@@ -2,6 +2,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
+import { agySessions } from "./antigravity.ts";
 import { appendRecords, readAgents, readRecords } from "./store.ts";
 import { config } from "./git.ts";
 import { about, lastTurn, withBraid, type Actor, type Rec } from "./records.ts";
@@ -81,7 +82,7 @@ export function save(repo: Repo, session: string, transcript?: string, opts: { a
     if (transcript) state.transcript = transcript;
     const path = state.transcript;
     state.harness = harnessOf(prior, path, opts.agent);
-    const format: Format = state.harness === "codex" ? "codex" : "claude-code";
+    const format: Format = state.harness;
     if (!path || !existsSync(path)) {
       saveState(repo, state);
       return { added: 0, state };
@@ -225,6 +226,16 @@ function toolCallRecord(repo: Repo, state: SessionState, out: Rec[], id: string 
   return (out.find(holds) ?? readRecords(repo, state.session).findLast(holds))?.id;
 }
 
+/**
+ * Starts a fork's file with the history it was written from, for an agent
+ * whose own file of the fork holds only what the fork adds, as Antigravity
+ * CLI's. The fork's saves then read the agent's file from its start.
+ */
+export function seed(repo: Repo, state: SessionState, records: Rec[]): void {
+  writeChunk(repo, state, records, { time: records[0]?.time }, new Map());
+  state.cursor = START;
+}
+
 /** Registers a session with its transcript and the checkout it runs in, without saving anything yet. */
 export function register(repo: Repo, session: string, transcript?: string, agent?: Format, cwd?: string): SessionState {
   ensureStore(repo);
@@ -247,11 +258,12 @@ export interface Saved {
 }
 
 /**
- * `braid save --all`: every Claude Code and Codex session on this machine that
- * ran in the project `cwd` is in, in any of its worktrees, saved up to now, as
- * sessions that started before braid was installed. A session saved already
- * gets only what it wrote since. A session that ran in a folder since deleted,
- * as a removed worktree, cannot be told apart and is left out.
+ * `braid save --all`: every Claude Code, Codex and Antigravity CLI session on
+ * this machine that ran in the project `cwd` is in, in any of its worktrees,
+ * saved up to now, as sessions that started before braid was installed. A
+ * session saved already gets only what it wrote since. A session that ran in a
+ * folder since deleted, as a removed worktree, cannot be told apart and is
+ * left out.
  */
 export function saveAll(cwd: string): { project: string; saved: Saved[] } {
   const { project, sessions } = projectSessions(cwd);
@@ -275,7 +287,7 @@ export function projectSessions(cwd: string): { project: string; sessions: OnMac
     if (!projects.has(dir)) projects.set(dir, existsSync(dir) ? projectOf(dir) : "");
     return projects.get(dir);
   };
-  return { project, sessions: sessionsOnMachine().filter((s) => projectAt(s.cwd) === project) };
+  return { project, sessions: [...sessionsOnMachine(), ...agySessions()].filter((s) => projectAt(s.cwd) === project) };
 }
 
 /** Sessions of the project `cwd` is in that ran on this machine and braid has not saved, as those from before it was installed. */

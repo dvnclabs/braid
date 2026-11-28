@@ -3,6 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
+import { fromAgy } from "./antigravity.ts";
 import { postToolUse, sessionEnd, sessionStart, stop } from "./hooks.ts";
 import { allSessions, resolve } from "./load.ts";
 import { migrate, waitingToMove } from "./migrate.ts";
@@ -23,14 +24,16 @@ import { VERSION } from "./version.ts";
 
 const HELP = `braid ${VERSION}: efficient session manager
 
-Saves every Claude Code and Codex session, as it happens, in the project it runs in:
+Saves every Claude Code, Codex and Antigravity CLI session, as it happens, in the project it runs in:
 .braid/sessions/<id>.jsonl, one record per line, in a folder git does not see. Each command
 works on the session it runs in ($BRAID_SESSION, else Claude Code's $CLAUDE_CODE_SESSION_ID or
 Codex's $CODEX_THREAD_ID), or the one named with --session <id>.
 
   braid init                  this machine: the braid command, the status line, braid's hooks in
-                              Codex when it is installed; and this project's .braid folder
-    --undo                    put back the status line braid replaced, and take braid's hooks out of Codex
+                              Codex and Antigravity CLI when they are installed; and this project's
+                              .braid folder
+    --undo                    put back the status line braid replaced, and take braid's hooks out of
+                              Codex and agy
   braid status                this session: its newest turn, what it is about, and where it is kept
   braid sessions              the sessions this project keeps
   braid log [<session>] [--records]   a session's turns, each named <session>.<n>, with what it did;
@@ -38,7 +41,8 @@ Codex's $CODEX_THREAD_ID), or the one named with --session <id>.
   braid fork [<session>|<session>.<n>|.<n>] [<prompt>]   the command to continue a session, or one from
                               the end of its turn n, in a new window; with none, this one. A prompt, last,
                               is the fork's first message: braid fork .5 "try the other approach"
-    --to codex|claude-code    as a new session of that agent's (by default the agent it runs in)
+    --to codex|claude-code|antigravity   as a new session of that agent's (by default the agent it runs in);
+                              into antigravity (or agy), only a session agy wrote
     --new                     another session, even when the same fork was written before
   braid verify [<session>|--all]   check that a session was saved as it happened and loads back the same
   braid save                  save this session now (the Stop hook does this after each turn)
@@ -141,8 +145,10 @@ function main(argv: string[]): number {
     case "hook": {
       // Hooks must never break the session: errors go to the log.
       try {
-        const input = JSON.parse((opts.detached === true ? process.env.BRAID_HOOK_INPUT : readStdin()) || "{}");
-        const agent = str("agent") === "codex" ? "codex" : undefined;
+        const raw = JSON.parse((opts.detached === true ? process.env.BRAID_HOOK_INPUT : readStdin()) || "{}");
+        const agent = (["codex", "antigravity"] as const).find((a) => a === str("agent"));
+        // agy gives a hook its input in its own words; a hook braid runs in the background gets braid's.
+        const input = agent === "antigravity" && opts.detached !== true ? fromAgy(raw) : raw;
         if (args[0] === "session-end" && agent && opts.detached !== true) {
           // Codex gives a SessionEnd hook three seconds at most: the save and the check go on after it returns.
           const env = { ...process.env, BRAID_HOOK_INPUT: JSON.stringify(input) };
@@ -201,7 +207,7 @@ function main(argv: string[]): number {
       if (opts.all === true) {
         const { project, saved } = saveAll(process.cwd());
         if (saved.length === 0) {
-          out(`braid: no Claude Code or Codex session on this machine ran in ${project}`);
+          out(`braid: no Claude Code, Codex or Antigravity CLI session on this machine ran in ${project}`);
           return 0;
         }
         const rows = saved
@@ -284,13 +290,13 @@ function main(argv: string[]): number {
       const first = args[0];
       const target = first !== undefined && (!/\s/.test(first) || resolve(repo, first).length > 0) ? first : undefined;
       const prompt = (target === undefined ? args : args.slice(1)).join(" ").trim() || undefined;
-      const start = (command: string) => (prompt ? `${command} ${shellWord(prompt)}` : command);
+      const start = (command: string, flag?: string) => (prompt ? `${command} ${flag ? `${flag} ` : ""}${shellWord(prompt)}` : command);
       const resume = (dir: string, id: string) => start(`  cd ${shellWord(dir)} && ${claudeEnv()}claude --resume ${id} --fork-session`);
       const fresh = opts.new === true;
       const wrote = (what: string, r: { cwd: string; session: string; existing?: boolean }) =>
         r.existing
-          ? `braid: ${what} is already a ${to.title} session, from an earlier fork. To continue it in a new window, run in a terminal:\n  ${start(to.resume(r.cwd, r.session))}\nbraid fork --new writes another.`
-          : `braid: wrote ${what} as a new ${to.title} session. To continue it in a new window, run in a terminal:\n  ${start(to.resume(r.cwd, r.session))}`;
+          ? `braid: ${what} is already ${/^[AEIOU]/.test(to.title) ? "an" : "a"} ${to.title} session, from an earlier fork. To continue it in a new window, run in a terminal:\n  ${start(to.resume(r.cwd, r.session), to.promptFlag)}\nbraid fork --new writes another.`
+          : `braid: wrote ${what} as a new ${to.title} session. To continue it in a new window, run in a terminal:\n  ${start(to.resume(r.cwd, r.session), to.promptFlag)}`;
       // This session's newest turns are saved first.
       if (current) {
         const transcript = loadState(repo, current)?.transcript ?? transcriptOf(current);

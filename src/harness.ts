@@ -5,8 +5,10 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { codex } from "@leostera/atxf/codex";
-import { asCodexShowed, forModel, type Rec } from "./records.ts";
+import { AGENT as AGY, agyDb, agyTranscript, copyConversation, stepOf } from "./antigravity.ts";
+import { asCodexShowed, braidOf, forModel, sourceOf, type Rec } from "./records.ts";
 import { forkText, keptUuids, linear, ownLine, rewrite, shellWord, type ForkRecords, type Line } from "./replay.ts";
+import type { Format } from "./transcript.ts";
 
 export interface Written {
   /** The new session's id, as the agent knows it. */
@@ -14,11 +16,13 @@ export interface Written {
   file: string;
   /** Lines written. */
   lines: number;
+  /** The history braid's file of the new session starts with, for an agent whose own file of it holds only what it adds. */
+  records?: Rec[];
 }
 
 export interface Harness {
   /** As ATXF names the agent. */
-  agent: "claude-code" | "codex";
+  agent: Format;
   /** As people name it. */
   title: string;
   /** The model provider this agent talks to: reasoning only its models wrote goes back to it. */
@@ -29,6 +33,8 @@ export interface Harness {
   existing(session: string, cwd: string): string | undefined;
   /** The command that continues a session written here, in a terminal. */
   resume(dir: string, session: string): string;
+  /** The flag the command takes a first prompt with, when the agent does not take it as an argument. */
+  promptFlag?: string;
 }
 
 type Attachment = { type?: string; prompt?: unknown; commandMode?: string; origin?: { kind?: string } };
@@ -254,12 +260,45 @@ export const CODEX: Harness = {
   resume: (dir, session) => `cd ${shellWord(dir)} && ${codexEnv()}codex resume ${session}`,
 };
 
-export const HARNESSES: Record<string, Harness> = { "claude-code": CLAUDE_CODE, claude: CLAUDE_CODE, codex: CODEX };
+/**
+ * Antigravity CLI resumes a conversation from its own database, of protobuf
+ * steps Google does not document (see antigravity.ts). braid does not write
+ * those steps, so a fork into agy is a copy of a conversation agy wrote, cut
+ * at the fork's step: its path must be agy's records, all of one conversation.
+ * agy writes the fork's transcript from the step after it, so braid's file of
+ * the fork starts with the history, under the fork's own names. Paths stay as
+ * they are, and so does the workspace agy noted for the conversation.
+ */
+export const ANTIGRAVITY: Harness = {
+  agent: AGY,
+  title: "Antigravity CLI",
+  provider: "google",
+  write(fork, _all, _cwd, _pairs, session) {
+    const head = fork.path.at(-1);
+    const step = head ? stepOf(head) : undefined;
+    const foreign = fork.path.find((r) => sourceOf(r) !== AGY);
+    const from = new Set(fork.path.map((r) => braidOf(r).session));
+    if (foreign || step === undefined || from.size !== 1)
+      throw new Error(
+        `a fork into Antigravity CLI must be a conversation agy wrote${foreign ? `, and this one holds records of ${sourceOf(foreign) ?? "braid"}` : ""}: ` +
+          "agy resumes from a store of its own, protobuf steps in SQLite that Google does not document, which braid can copy but not yet write. Forking other agents' sessions into agy is planned.",
+      );
+    const lines = copyConversation([...from][0]!, session, step);
+    const named = (r: Rec) => `${r.id.slice(0, r.id.lastIndexOf("@"))}@${session.slice(0, 8)}`;
+    const records = fork.path.map((r, i) => ({ ...r, id: named(r), parentId: i ? named(fork.path[i - 1]!) : null }));
+    return { session, file: agyTranscript(session), lines, records };
+  },
+  existing: (session) => (existsSync(agyDb(session)) ? agyTranscript(session) : undefined),
+  resume: (dir, session) => `cd ${shellWord(dir)} && agy --conversation ${session}`,
+  promptFlag: "-i",
+};
 
-/** The agent `name` names: claude-code (or claude) or codex. */
+export const HARNESSES: Record<string, Harness> = { "claude-code": CLAUDE_CODE, claude: CLAUDE_CODE, codex: CODEX, antigravity: ANTIGRAVITY, agy: ANTIGRAVITY };
+
+/** The agent `name` names: claude-code (or claude), codex, or antigravity (or agy). */
 export function harness(name: string | undefined): Harness {
   if (name === undefined) return CLAUDE_CODE;
   const h = HARNESSES[name.toLowerCase()];
-  if (!h) throw new Error(`braid writes sessions for claude-code and codex, not ${name}`);
+  if (!h) throw new Error(`braid writes sessions for claude-code, codex and antigravity, not ${name}`);
   return h;
 }

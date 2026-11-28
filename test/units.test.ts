@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFi
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fromAgy } from "../src/antigravity.ts";
 import { about, ago, isPrompt, parseJsonl, printable, promptLine, type Rec } from "../src/records.ts";
 import { patchedFiles, turnDetail, turnsOf } from "../src/turns.ts";
 import { redactString } from "../src/redact.ts";
@@ -189,3 +190,54 @@ test("the status line marks a session whose last check failed, in color, and wit
   assert.equal(render({ ...base, broken: true }, colors({ NO_COLOR: "1" }).paint), "⚠ braid verify");
 });
 
+test("an Antigravity CLI transcript as ATXF: a turn per prompt, its calls paired with the results after them, its thinking as reasoning, agy's own steps as its records", () => {
+  const path = join(import.meta.dirname, "fixtures", "antigravity", "session.jsonl");
+  const session = "128db661-3227-4ad2-9603-a4cae42df805";
+  const lines = readFileSync(path, "utf8").split("\n").filter(Boolean);
+  const whole = readWindow(path, START, session, {}, "antigravity")!;
+  const at = (n: number) => whole.records[n]!;
+  // A record per step, named after it, the child of the step before, keeping its line as agy wrote it.
+  assert.deepEqual(whole.records.map((r) => r.id), lines.map((_, i) => `agy-${i}@128db661`));
+  assert.deepEqual(whole.records.map((r) => r.parentId), [null, ...lines.slice(1).map((_, i) => `agy-${i}@128db661`)]);
+  assert.deepEqual(whole.records.map((r) => JSON.stringify((r.native as { records: unknown[] }).records[0])), lines);
+  // The prompt as you typed it, without what agy adds for its model.
+  assert.equal(at(0).content, "List the files here, read README.md, then create notes.txt containing the word hello.");
+  const blocks = (r: Rec) => (r.content as { type: string; id?: string; name?: string; text?: string }[]).map((b) => (b.type === "tool_call" ? `${b.id} ${b.name}` : b.type));
+  assert.deepEqual(blocks(at(2)), ["reasoning", "agy-2-0 run_command", "agy-2-1 read_file"]);
+  assert.deepEqual([at(3), at(4)].map((r) => [r.role, r.toolCallId, r.toolName]), [["tool", "agy-2-0", "run_command"], ["tool", "agy-2-1", "read_file"]]);
+  assert.match(String(at(4).content), /A scratch project for studying agy sessions\./);
+  assert.deepEqual([at(2).model, at(2).usage, at(2).stop, at(19).stop], [{ provider: "google", id: "gemini-4-hydrogen-high" }, { input: 10730, output: 334, cacheRead: 0 }, "tool_use", "end"]);
+  // Its errors and what it tells its model in the user's place are agy's own; a CHECKPOINT is a compaction, with its summary.
+  assert.deepEqual([1, 13, 16].map((n) => `${at(n).type} ${String(at(n).name)}`), ["custom ERROR_MESSAGE", "custom SYSTEM_MESSAGE", "custom SYSTEM_MESSAGE"]);
+  assert.equal(at(17).type, "compaction");
+  assert.match(String(at(17).summary), /<summary>\nThe user asked for notes\.txt/);
+  assert.deepEqual(
+    turnsOf(whole.records).flatMap((t) => (t.start ? [`${promptLine(t.start)} (${turnDetail(t.records)}) ${t.records[0]!.id}`] : [])),
+    [
+      "List the files here, read README.md, then create notes.txt containing the word hello. (1 file edited, 3 tool calls) agy-0@128db661",
+      "Append the word world to notes.txt on a new line, then run cat notes.txt and tell me the output. (1 file edited, 2 tool calls) agy-8@128db661",
+      "/compact () agy-15@128db661",
+      "What is in notes.txt? Answer from memory only. () agy-17@128db661",
+    ],
+    "a compaction that answers /compact starts the next turn, as one after a turn's last answer does",
+  );
+
+  // Read in windows, with an overlap that holds each batch of calls: the same records.
+  const pieces: Rec[] = [];
+  let cursor = START;
+  for (let w = readWindow(path, cursor, session, { maxBytes: 1200, overlap: 2000 }, "antigravity"); w; w = readWindow(path, cursor, session, { maxBytes: 1200, overlap: 2000 }, "antigravity")) {
+    pieces.push(...w.records.slice(w.fresh));
+    cursor = w.cursor;
+  }
+  assert.deepEqual(pieces, whole.records);
+});
+
+test("agy's hook input, in its own words, as braid's: the conversation is the session, and a Stop with nothing left to run ends it", () => {
+  const id = "bd5d712a-5a9d-4a23-a4dd-8981bfae9eb8";
+  const transcriptPath = `/home/dev/.gemini/antigravity-cli/brain/${id}/.system_generated/logs/transcript_full.jsonl`;
+  const common = { artifactDirectoryPath: `/home/dev/.gemini/antigravity-cli/brain/${id}`, conversationId: id, cwd: "/home/dev/agy-probe", lastUserInput: "Run the command.", modelName: "gemini-4-hydrogen-high", transcriptPath, workspacePaths: ["/home/dev/agy-probe"] };
+  const braid = { session_id: id, transcript_path: transcriptPath, cwd: "/home/dev/agy-probe", agent: "antigravity" };
+  assert.deepEqual(fromAgy({ ...common, hookEventName: "PostToolUse", error: "", stepIdx: 2, toolCall: { id: "call_4521913847117534764", name: "run_command", args: {} } }), braid);
+  assert.deepEqual(fromAgy({ ...common, hookEventName: "Stop", continuationActive: false, error: "", executionNum: 0, fullyIdle: true, terminationReason: "NO_TOOL_CALL" }), { ...braid, idle: true });
+  assert.deepEqual(fromAgy({ ...common, hookEventName: "Stop", fullyIdle: false }), braid);
+});

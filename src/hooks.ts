@@ -1,7 +1,7 @@
-// Agent hooks, Claude Code's and Codex's: SessionStart registers the session
-// and saves what sessions that crashed left unsaved, PostToolUse saves a turn
-// as it goes, Stop saves each turn, SessionEnd saves the rest and checks the
-// session.
+// Agent hooks, Claude Code's, Codex's and Antigravity CLI's: SessionStart
+// registers the session and saves what sessions that crashed left unsaved,
+// PostToolUse saves a turn as it goes, Stop saves each turn, SessionEnd saves
+// the rest and checks the session.
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -22,6 +22,8 @@ export interface HookInput {
   source?: string;
   /** The agent that ran the hook, as its hook command names it. */
   agent?: Format;
+  /** On Stop, nothing is left to run: Antigravity CLI, which has no SessionEnd hook, says so (fullyIdle). */
+  idle?: boolean;
 }
 
 const where = (input: HookInput, session: string): Repo => repoFor(session, input.cwd ?? process.cwd());
@@ -73,6 +75,8 @@ export function stop(input: HookInput): string {
   if (!session) return "";
   const repo = where(input, session);
   save(repo, session, input.transcript_path ?? undefined, { agent: input.agent });
+  // With nothing left to run, what SessionEnd does follows, in the background: agy gives a hook 30 seconds by default.
+  if (input.idle) inBackground(["hook", "session-end", ...(input.agent ? ["--agent", input.agent] : []), "--detached"], input);
   return "";
 }
 

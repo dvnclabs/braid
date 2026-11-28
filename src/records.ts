@@ -154,7 +154,8 @@ function blockText(block: unknown, max: number): string {
   if (b.type === "text" && typeof b.text === "string") return clip(b.text, max);
   if (b.type === "tool_call") {
     const args = b.arguments && typeof b.arguments === "object" ? (b.arguments as Record<string, unknown>) : {};
-    const key = ["file_path", "path", "command", "cmd", "pattern", "url", "query"].find((k) => typeof args[k] === "string");
+    // Antigravity CLI's tools name their arguments in capitals.
+    const key = ["file_path", "path", "Path", "command", "cmd", "CommandLine", "pattern", "url", "query"].find((k) => typeof args[k] === "string");
     return `→ ${String(b.name)}${key ? ` ${clip(String(args[key]), 120)}` : ""}`;
   }
   return "";

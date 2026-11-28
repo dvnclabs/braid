@@ -10,7 +10,8 @@
 //   `braid fork` writes from the store, and the fork reads back as the same
 //   messages. For a Codex session: the history Codex rebuilds from the
 //   rollout, without the context Codex gives again on resuming, is the history
-//   it rebuilds from a fork.
+//   it rebuilds from a fork. An Antigravity CLI session has no such check:
+//   agy resumes from its own database, whose steps braid does not read.
 // - file: the session's file reads back, one record per line, and every
 //   record's parent is in the conversation.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -318,7 +319,7 @@ export function verify(repo: Repo, session: string): Verified {
   const all = new Map(stored.map((r) => [r.id, r] as const));
   const elsewhere = () => false;
 
-  const format: Format = state.harness === "codex" ? "codex" : "claude-code";
+  const format: Format = state.harness;
 
   // Saved.
   if (state.transcript && existsSync(state.transcript)) {
@@ -363,7 +364,7 @@ export function verify(repo: Repo, session: string): Verified {
         problems.push(`loads: Codex rebuilds ${resumed.length} items to resume the rollout and ${forked.length} from a fork; they differ from item ${j + 1}: ${(resumed[j] ?? forked[j] ?? "").slice(0, 120)}`);
       } else checked.push(`loads: ${own.length} lines as Codex wrote them, and ${resumed.length} items, the same in a fork as in the rollout`);
     } else checked.push(`loads: ${forked.length} items in a fork`);
-  } else if (head) {
+  } else if (head && format === "claude-code") {
     const fork = forkRecords(all, stored, head);
     const text = forkText(fork, session, "/");
     // Every message a fork writes reads back as it was saved.
