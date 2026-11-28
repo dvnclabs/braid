@@ -6,7 +6,9 @@ dir=$(cd "$(dirname "$0")/.." && pwd)
 v=$(node --version 2>/dev/null)
 v=${v#v}
 v=${v%%.*}
-if [ "${v:-0}" -ge 22 ] 2>/dev/null; then exec node "$dir/dist/braid.mjs" "$@"; fi
+# A session of a few hundred MB is millions of records in memory: Node gets a heap of up to 16 GB for them, a ceiling, not
+# memory set aside.
+if [ "${v:-0}" -ge 22 ] 2>/dev/null; then exec node --max-old-space-size=16384 "$dir/dist/braid.mjs" "$@"; fi
 for bun in "$(command -v bun 2>/dev/null)" "$HOME/.bun/bin/bun"; do
   if [ -n "$bun" ] && [ -x "$bun" ]; then exec "$bun" "$dir/dist/braid.mjs" "$@"; fi
 done

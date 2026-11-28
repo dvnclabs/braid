@@ -21,24 +21,41 @@ export interface Read {
 }
 
 /**
- * The text of a session's file, and whether its last gzip member was cut
- * short. Lines an older braid appended to an uncompressed <id>.jsonl, as one
- * still running in an agent does until the agent reloads its plugins, follow:
- * the next save folds them in.
+ * The bytes of a session's file, decompressed, and whether its last gzip
+ * member was cut short. Lines an older braid appended to an uncompressed
+ * <id>.jsonl, as one still running in an agent does until the agent reloads
+ * its plugins, follow: the next save folds them in.
  */
-function text(repo: Repo, session: string): { text: string; truncated: boolean } {
+function bytes(repo: Repo, session: string): { parts: Buffer[]; truncated: boolean } {
   const gz = recordsFile(repo, session);
   const plain = plainFile(repo, session);
-  const after = existsSync(plain) ? readFileSync(plain, "utf8") : "";
-  if (!existsSync(gz)) return { text: after, truncated: false };
+  const after = existsSync(plain) ? readFileSync(plain) : Buffer.alloc(0);
+  if (!existsSync(gz)) return { parts: [after], truncated: false };
   const buf = readFileSync(gz);
   try {
-    return { text: gunzipSync(buf).toString("utf8") + after, truncated: false };
+    return { parts: [gunzipSync(buf), after], truncated: false };
   } catch {
     // A member cut short: what decodes is kept, up to its last whole line.
-    const partial = gunzipSync(buf, { finishFlush: constants.Z_SYNC_FLUSH }).toString("utf8");
-    return { text: partial.slice(0, partial.lastIndexOf("\n") + 1) + after, truncated: true };
+    const partial = gunzipSync(buf, { finishFlush: constants.Z_SYNC_FLUSH });
+    return { parts: [partial.subarray(0, partial.lastIndexOf(10) + 1), after], truncated: true };
   }
+}
+
+/**
+ * The lines of a buffer with something on them, each decoded on its own: a
+ * long session's file holds more text than one string can (512 MB), and no
+ * line comes near that.
+ */
+function lines(buf: Buffer): string[] {
+  const out: string[] = [];
+  for (let start = 0; start < buf.length; ) {
+    const nl = buf.indexOf(10, start);
+    const end = nl === -1 ? buf.length : nl;
+    const line = buf.toString("utf8", start, end);
+    if (line.trim()) out.push(line);
+    start = end + 1;
+  }
+  return out;
 }
 
 /** The file that holds a session: compressed, or as braid 0.2 kept it until its next save. */
@@ -54,12 +71,8 @@ export function readFile(repo: Repo, session: string): Rec[] {
 
 /** As readFile, and whether the last save was cut short. */
 export function readChecked(repo: Repo, session: string): Read {
-  const { text: t, truncated } = text(repo, session);
-  const records = t
-    .split("\n")
-    .filter((l) => l.trim())
-    .map((l) => JSON.parse(l) as Rec);
-  return { records, truncated };
+  const { parts, truncated } = bytes(repo, session);
+  return { records: parts.flatMap(lines).map((l) => JSON.parse(l) as Rec), truncated };
 }
 
 /** The session's own records. */

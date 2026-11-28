@@ -1161,7 +1161,7 @@ test("braid's launcher runs it with Node 22 or later, else bun; with neither, ho
   fake("bun", `echo "bun $*"`);
   assert.equal(run(["version"]).stdout, `bun ${join(import.meta.dirname, "..", "dist", "braid.mjs")} version\n`);
   fake("node", `[ "$1" = --version ] && echo v22.18.0 && exit 0\necho "node $*"`);
-  assert.match(run(["version"]).stdout, /^node \S+\/dist\/braid\.mjs version\n$/);
+  assert.match(run(["version"]).stdout, /^node --max-old-space-size=16384 \S+\/dist\/braid\.mjs version\n$/);
   // Neither: the agent runs as it would without braid, told once, at the session's start.
   fake("node", `[ "$1" = --version ] && echo v12.22.9 && exit 0\necho "node $*"`);
   rmSync(join(bin, "bun"));

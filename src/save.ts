@@ -110,6 +110,9 @@ export function save(repo: Repo, session: string, transcript?: string, opts: { a
       if (records.length > 0 || (final && agents.size > 0)) added += writeChunk(repo, state, records, window?.header, final ? agents : new Map());
       if (window) cursor = window.cursor;
       state.cursor = cursor;
+      // Kept after each window, so a save cut short (a crash, Node out of memory) goes on from the last window it wrote
+      // instead of writing it again.
+      saveState(repo, state);
       if (final) break;
       window = read();
       if (!window) break;

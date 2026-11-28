@@ -174,7 +174,7 @@ var PromptState = class {
   }
   snapshot() {
     return {
-      instructions: [...this.sections].map(([name, text3]) => ({ name, text: text3 })),
+      instructions: [...this.sections].map(([name, text2]) => ({ name, text: text2 })),
       tools: [...this.tools.values()]
     };
   }
@@ -256,8 +256,8 @@ function canonicalJson(value) {
   }
   return JSON.stringify(value);
 }
-function sha256(text3) {
-  return createHash("sha256").update(text3).digest("hex");
+function sha256(text2) {
+  return createHash("sha256").update(text2).digest("hex");
 }
 
 // node_modules/@leostera/atxf/dist/integrity.js
@@ -269,8 +269,8 @@ var DOMAIN = {
   record: "atxf/0.1/record\n",
   chain: "atxf/0.1/chain\n"
 };
-function digest(domain, text3) {
-  return `sha256:${sha256(domain + text3)}`;
+function digest(domain, text2) {
+  return `sha256:${sha256(domain + text2)}`;
 }
 function withoutHash(record) {
   const { hash: _, ...rest } = record;
@@ -373,10 +373,10 @@ function jsonlLine(value) {
 `;
 }
 var jsonl = {
-  parse(text3) {
+  parse(text2) {
     const units2 = [];
     let leading = "";
-    for (const line of text3.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
+    for (const line of text2.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
       if (line.trim() === "") {
         if (units2.length === 0)
           leading += line;
@@ -437,13 +437,13 @@ function nativeUnits(transcript, canonical2 = jsonlLine) {
 
 // node_modules/@leostera/atxf/dist/codec.js
 function defineConverter(spec, defaults = {}) {
-  const toAtxf = (text3, options = {}) => {
+  const toAtxf = (text2, options = {}) => {
     const integrity = options.integrity ?? defaults.integrity ?? true;
-    const units2 = spec.framing.parse(text3);
+    const units2 = spec.framing.parse(text2);
     const carried = spec.carrier.detach(units2);
     if (!carried) {
       const decoded2 = spec.decode(units2, { known: /* @__PURE__ */ new Map(), ids: new IdAllocator() });
-      const header2 = { ...decoded2.header, fidelity: { ...decoded2.header.fidelity, nativeDigest: nativeDigest(text3) } };
+      const header2 = { ...decoded2.header, fidelity: { ...decoded2.header.fidelity, nativeDigest: nativeDigest(text2) } };
       const transcript2 = { header: header2, records: decoded2.records };
       return integrity ? addIntegrity(transcript2) : transcript2;
     }
@@ -468,10 +468,10 @@ function defineConverter(spec, defaults = {}) {
     const carry = options.carry ?? true;
     const sameSession = options.sessionId === void 0 || options.sessionId === transcript.header.source.sessionId;
     if (carry && sameSession && isPureNative(transcript, spec.agent)) {
-      const text3 = spec.framing.print(nativeUnits(transcript, spec.framing.canonical));
+      const text2 = spec.framing.print(nativeUnits(transcript, spec.framing.canonical));
       const digest2 = transcript.header.fidelity?.nativeDigest;
-      if (digest2 !== void 0 ? digest2 === nativeDigest(text3) : sameRecords(toAtxf(text3, { integrity: false }), transcript))
-        return text3;
+      if (digest2 !== void 0 ? digest2 === nativeDigest(text2) : sameRecords(toAtxf(text2, { integrity: false }), transcript))
+        return text2;
     }
     const encoded = spec.encode(transcript, { sessionId: options.sessionId });
     const values = carry ? spec.carrier.attach(encoded.map(({ value, source }) => spec.carrier.mark(value, source)), transcript) : encoded.map(({ value }) => value);
@@ -515,8 +515,8 @@ function defineConverter(spec, defaults = {}) {
   });
   return { agent: spec.agent, format: spec.format, toAtxf, fromAtxf, ...stream ? { stream } : {} };
 }
-function nativeDigest(text3) {
-  return `sha256:${sha256(text3)}`;
+function nativeDigest(text2) {
+  return `sha256:${sha256(text2)}`;
 }
 function sameRecords(a, b) {
   if (a.records.length !== b.records.length)
@@ -708,9 +708,9 @@ var CODEX_NOTE = /^\s*<(skill|turn_aborted|subagent_notification|user_shell_comm
 function codexBody(body, agent) {
   if (body.role === "system") return void 0;
   if (body.role !== "user") return body;
-  const text3 = textOf(body.content);
-  if (CODEX_CONTEXT.test(text3)) return void 0;
-  return agent !== "codex" && CODEX_NOTE.test(text3) ? { ...body, display: false } : body;
+  const text2 = textOf(body.content);
+  if (CODEX_CONTEXT.test(text2)) return void 0;
+  return agent !== "codex" && CODEX_NOTE.test(text2) ? { ...body, display: false } : body;
 }
 function asCodexShowed(records, agent) {
   return records.flatMap((r) => {
@@ -723,8 +723,8 @@ function asCodexShowed(records, agent) {
 }
 var isCodexContext = (r) => sourceOf(r) === "codex" && r.type === "message" && !codexBody(r, "codex");
 var isTurn = (r) => r.type === "message" && !isCodexContext(r) || r.type === "branch_summary";
-function parseJsonl(text3) {
-  return text3.split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line));
+function parseJsonl(text2) {
+  return text2.split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line));
 }
 function toJsonl(records) {
   return records.map((r) => JSON.stringify(r)).join("\n") + (records.length ? "\n" : "");
@@ -757,14 +757,14 @@ function isPrompt(r) {
     if (line.isMeta === true || line.isCompactSummary === true || line.toolUseResult !== void 0 || origin && origin !== "human") return false;
   }
   if (Array.isArray(r.content) && r.content.some((b) => b?.type === "tool_result")) return false;
-  const text3 = textOf(r.content);
-  return !NOT_TYPED.test(text3) && !CODEX_NOTE.test(text3);
+  const text2 = textOf(r.content);
+  return !NOT_TYPED.test(text2) && !CODEX_NOTE.test(text2);
 }
 function promptLine(r, max = 100) {
-  const text3 = describe(r, 4e3);
-  const command = /<command-name>\s*([^<]*?)\s*<\/command-name>/.exec(text3);
-  const args = /<command-args>\s*([\s\S]*?)\s*<\/command-args>/.exec(text3)?.[1];
-  return clip(command ? `${command[1]}${args ? ` ${args}` : ""}` : text3, max);
+  const text2 = describe(r, 4e3);
+  const command = /<command-name>\s*([^<]*?)\s*<\/command-name>/.exec(text2);
+  const args = /<command-args>\s*([\s\S]*?)\s*<\/command-args>/.exec(text2)?.[1];
+  return clip(command ? `${command[1]}${args ? ` ${args}` : ""}` : text2, max);
 }
 var RANK = { prompt: 0, agent: 1, user: 2 };
 function printable(s, max) {
@@ -773,19 +773,19 @@ function printable(s, max) {
 var nativeLine = (r) => r.native?.records?.[0];
 function about(records, prior = {}) {
   let { title, recap: recap2 } = prior;
-  const take = (text3, by) => {
-    const t = printable(redactString(text3, /* @__PURE__ */ new Map()), 80);
+  const take = (text2, by) => {
+    const t = printable(redactString(text2, /* @__PURE__ */ new Map()), 80);
     if (t && (!title || RANK[by] >= RANK[title.by])) title = { text: t, by };
   };
   for (const r of records) {
     if (r.type === "metadata" && typeof r.title === "string") take(r.title, nativeLine(r)?.type === "custom-title" ? "user" : "agent");
     else if (r.type === "custom" && r.name === "system:away_summary") {
       const content2 = nativeLine(r)?.content;
-      const text3 = typeof content2 === "string" ? printable(redactString(content2, /* @__PURE__ */ new Map()), 400) : "";
-      if (text3) recap2 = { text: text3, at: String(r.time ?? "") };
+      const text2 = typeof content2 === "string" ? printable(redactString(content2, /* @__PURE__ */ new Map()), 400) : "";
+      if (text2) recap2 = { text: text2, at: String(r.time ?? "") };
     } else if (!title && r.type === "message" && r.role === "user" && r.display !== false && isTurn(r)) {
-      const text3 = textOf(r.content).trim();
-      if (text3 && !text3.startsWith("<") && !text3.startsWith("[")) take(text3.split("\n")[0], "prompt");
+      const text2 = textOf(r.content).trim();
+      if (text2 && !text2.startsWith("<") && !text2.startsWith("[")) take(text2.split("\n")[0], "prompt");
     }
   }
   return { ...title ? { title } : {}, ...recap2 ? { recap: recap2 } : {} };
@@ -891,11 +891,11 @@ var stepOf = (r) => {
   const n = nativeLine(r)?.step_index;
   return typeof n === "number" ? n : void 0;
 };
-function agyRecords(text3, base, session) {
+function agyRecords(text2, base, session) {
   const tag = session.slice(0, 8);
   const out = [];
   let calls = [];
-  jsonl.parse(text3).forEach((unit, i) => {
+  jsonl.parse(text2).forEach((unit, i) => {
     const step = isObject2(unit.value) ? unit.value : {};
     const n = count(step.step_index);
     const id = n === void 0 ? `agy-line-${base + i + 1}@${tag}` : `agy-${n}@${tag}`;
@@ -1132,15 +1132,15 @@ function cwdOf(path2) {
   try {
     fd = openSync(path2, "r");
     const block = Buffer.alloc(1 << 16);
-    let text3 = "";
+    let text2 = "";
     for (let at = 0; at < 1 << 23; ) {
       const n = readSync(fd, block, 0, block.length, at);
       if (n === 0) return void 0;
       at += n;
-      text3 += block.subarray(0, n).toString("latin1");
-      const m = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(text3);
+      text2 += block.subarray(0, n).toString("latin1");
+      const m = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(text2);
       if (m) return JSON.parse(Buffer.from(`"${m[1]}"`, "latin1").toString("utf8"));
-      text3 = text3.slice(-4096);
+      text2 = text2.slice(-4096);
     }
     return void 0;
   } catch {
@@ -1242,18 +1242,29 @@ import { join as join4 } from "node:path";
 import { constants, gunzipSync, gzipSync } from "node:zlib";
 var recordsFile = (repo, session) => join4(repo.sessions, `${session}.jsonl.gz`);
 var plainFile = (repo, session) => join4(repo.sessions, `${session}.jsonl`);
-function text(repo, session) {
+function bytes(repo, session) {
   const gz = recordsFile(repo, session);
   const plain2 = plainFile(repo, session);
-  const after = existsSync4(plain2) ? readFileSync2(plain2, "utf8") : "";
-  if (!existsSync4(gz)) return { text: after, truncated: false };
+  const after = existsSync4(plain2) ? readFileSync2(plain2) : Buffer.alloc(0);
+  if (!existsSync4(gz)) return { parts: [after], truncated: false };
   const buf = readFileSync2(gz);
   try {
-    return { text: gunzipSync(buf).toString("utf8") + after, truncated: false };
+    return { parts: [gunzipSync(buf), after], truncated: false };
   } catch {
-    const partial = gunzipSync(buf, { finishFlush: constants.Z_SYNC_FLUSH }).toString("utf8");
-    return { text: partial.slice(0, partial.lastIndexOf("\n") + 1) + after, truncated: true };
+    const partial = gunzipSync(buf, { finishFlush: constants.Z_SYNC_FLUSH });
+    return { parts: [partial.subarray(0, partial.lastIndexOf(10) + 1), after], truncated: true };
   }
+}
+function lines(buf) {
+  const out = [];
+  for (let start = 0; start < buf.length; ) {
+    const nl = buf.indexOf(10, start);
+    const end = nl === -1 ? buf.length : nl;
+    const line = buf.toString("utf8", start, end);
+    if (line.trim()) out.push(line);
+    start = end + 1;
+  }
+  return out;
 }
 function sessionFile(repo, session) {
   const gz = recordsFile(repo, session);
@@ -1263,9 +1274,8 @@ function readFile(repo, session) {
   return readChecked(repo, session).records;
 }
 function readChecked(repo, session) {
-  const { text: t, truncated } = text(repo, session);
-  const records = t.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
-  return { records, truncated };
+  const { parts, truncated } = bytes(repo, session);
+  return { records: parts.flatMap(lines).map((l) => JSON.parse(l)), truncated };
 }
 function readRecords(repo, session) {
   return readFile(repo, session).filter((r) => !braidOf(r).agent);
@@ -1279,8 +1289,8 @@ function readAgents(repo, session) {
   return out;
 }
 function appendRecords(repo, session, records, agents2 = /* @__PURE__ */ new Map()) {
-  const lines2 = [...records, ...[...agents2].flatMap(([id, rs]) => rs.map((r) => withBraid(r, { agent: id })))];
-  if (lines2.length === 0) return;
+  const lines3 = [...records, ...[...agents2].flatMap(([id, rs]) => rs.map((r) => withBraid(r, { agent: id })))];
+  if (lines3.length === 0) return;
   ensureStore(repo);
   const gz = recordsFile(repo, session);
   const plain2 = plainFile(repo, session);
@@ -1290,7 +1300,7 @@ function appendRecords(repo, session, records, agents2 = /* @__PURE__ */ new Map
     else writeFileSync3(gz, gzipSync(before));
     rmSync2(plain2);
   }
-  appendFileSync(gz, gzipSync(toJsonl(lines2)));
+  appendFileSync(gz, gzipSync(toJsonl(lines3)));
 }
 
 // src/state.ts
@@ -1837,11 +1847,11 @@ function responseItem(item, tree) {
     }
     case "reasoning": {
       const summary = Array.isArray(item.summary) ? item.summary.flatMap((s) => isObject(s) && typeof s.text === "string" ? [s.text] : []) : [];
-      const text3 = Array.isArray(item.content) ? item.content.flatMap((c) => isObject(c) && typeof c.text === "string" ? [c.text] : []).join("\n") : void 0;
+      const text2 = Array.isArray(item.content) ? item.content.flatMap((c) => isObject(c) && typeof c.text === "string" ? [c.text] : []).join("\n") : void 0;
       const replay2 = typeof item.encrypted_content === "string" ? [{ provider: "openai", api: "responses", kind: "encrypted_content", data: item.encrypted_content }] : void 0;
       return {
         role: "assistant",
-        content: [compact({ type: "reasoning", text: text3, summary: summary.length || text3 === void 0 && !replay2 ? summary : void 0, replay: replay2 })]
+        content: [compact({ type: "reasoning", text: text2, summary: summary.length || text2 === void 0 && !replay2 ? summary : void 0, replay: replay2 })]
       };
     }
     case "function_call":
@@ -1970,7 +1980,7 @@ function encode2(transcript) {
             const encrypted = block.replay?.find((r) => r.provider === "openai" && r.kind === "encrypted_content")?.data;
             line("response_item", compact({
               type: "reasoning",
-              summary: (block.summary ?? []).map((text3) => ({ type: "summary_text", text: text3 })),
+              summary: (block.summary ?? []).map((text2) => ({ type: "summary_text", text: text2 })),
               content: block.text !== void 0 ? [{ type: "reasoning_text", text: block.text }] : void 0,
               encrypted_content: typeof encrypted === "string" ? encrypted : null
             }), source);
@@ -2100,12 +2110,12 @@ function units(buf, from, to) {
   return filled ? n + 1 : n;
 }
 var codexLine = (id) => Number(/^codex-(\d+)@/.exec(id)?.[1] ?? Number.NaN);
-function firstAfter(records, lines2) {
+function firstAfter(records, lines3) {
   let seen = 0;
   for (let i = 0; i < records.length; i++) {
     const native = records[i].native;
     const own = native && !native.of ? native.records?.length ?? 0 : 0;
-    if (own > 0 && seen >= lines2) return i;
+    if (own > 0 && seen >= lines3) return i;
     seen += own;
   }
   return records.length;
@@ -2162,11 +2172,11 @@ function readWindow(path2, cursor, session, limits = {}, format = "claude-code")
     let header2;
     const base = cursor.lines - newlines(buf, 0, cursor.offset - start);
     const before = units(buf, 0, cursor.offset - start);
-    const text3 = buf.toString("utf8", 0, used);
+    const text2 = buf.toString("utf8", 0, used);
     let records;
     let fresh;
     if (format === "codex") {
-      const t = codex.toAtxf(text3, { integrity: false });
+      const t = codex.toAtxf(text2, { integrity: false });
       records = renumber(t.records, base, session, format);
       const meta = t.header.native;
       if (start === 0 && meta?.records?.length) {
@@ -2179,11 +2189,11 @@ function readWindow(path2, cursor, session, limits = {}, format = "claude-code")
       fresh = at < 0 ? records.length : at;
       header2 = t.header;
     } else if (format === "antigravity") {
-      records = agyRecords(text3, base, session);
+      records = agyRecords(text2, base, session);
       fresh = firstAfter(records, before);
       header2 = { time: records[0]?.time };
     } else {
-      const t = claudeCode.toAtxf(text3, { integrity: false });
+      const t = claudeCode.toAtxf(text2, { integrity: false });
       records = nativeIds(renumber(t.records, base, session));
       fresh = firstAfter(records, before);
       header2 = t.header;
@@ -2274,7 +2284,7 @@ function turnDetail(records) {
 }
 
 // src/version.ts
-var VERSION = "0.6.0";
+var VERSION = "0.6.1";
 
 // src/save.ts
 function actorId(repo) {
@@ -2346,6 +2356,7 @@ function save(repo, session, transcript, opts = {}) {
       if (records.length > 0 || final && agents2.size > 0) added += writeChunk(repo, state, records, window?.header, final ? agents2 : /* @__PURE__ */ new Map());
       if (window) cursor = window.cursor;
       state.cursor = cursor;
+      saveState(repo, state);
       if (final) break;
       window = read();
       if (!window) break;
@@ -2598,12 +2609,12 @@ function forkText(fork, session, cwd, pairs = []) {
   const header2 = { type: "transcript", atxf: "0.1", id: session, time: path2[0]?.time ?? (/* @__PURE__ */ new Date()).toISOString(), source: { agent: "braid", sessionId: session }, workspace: { cwd } };
   const encoded = claudeCode.fromAtxf({ header: header2, records: linear(asResponses(forModel(rewrite(asCodexShowed(path2, "claude-code"), pairs), "anthropic"))) }, { carry: false, sessionId: session }).split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const byUuid = new Map(encoded.map((l) => [l.uuid, l]));
-  const lines2 = [];
+  const lines3 = [];
   const lineOf = /* @__PURE__ */ new Map();
   for (const r of records) {
     const own = ownLine(r);
     const of = readWith(r);
-    if (own) lines2.push({ r, line: rewrite(own, pairs) });
+    if (own) lines3.push({ r, line: rewrite(own, pairs) });
     else if (of && lineOf.has(of)) {
       lineOf.set(r.id, lineOf.get(of));
       continue;
@@ -2614,11 +2625,11 @@ function forkText(fork, session, cwd, pairs = []) {
         if (parent) lineOf.set(r.id, parent);
         continue;
       }
-      lines2.push({ r, line });
+      lines3.push({ r, line });
       let last = r.id;
       for (let n = 2; byUuid.has(uuidFor(`${r.id}#${n}`)); n++) {
         const id = `${r.id}#${n}`;
-        lines2.push({ r: { ...r, id, parentId: last }, line: byUuid.get(uuidFor(id)) });
+        lines3.push({ r: { ...r, id, parentId: last }, line: byUuid.get(uuidFor(id)) });
         lineOf.set(id, uuidFor(id));
         last = id;
       }
@@ -2627,10 +2638,10 @@ function forkText(fork, session, cwd, pairs = []) {
     }
     lineOf.set(r.id, uuidFor(r.id));
   }
-  const renamed = new Map(lines2.flatMap(({ r, line }) => typeof line.uuid === "string" ? [[line.uuid, uuidFor(r.id)]] : []));
+  const renamed = new Map(lines3.flatMap(({ r, line }) => typeof line.uuid === "string" ? [[line.uuid, uuidFor(r.id)]] : []));
   const rename = (v) => typeof v === "string" ? renamed.get(v) ?? v : Array.isArray(v) ? v.map(rename) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, rename(x)])) : v;
   let previous2 = null;
-  const out = lines2.map(({ r, line }) => {
+  const out = lines3.map(({ r, line }) => {
     const next = { ...Object.fromEntries(Object.entries(line).map(([k, v]) => [k, k === "message" ? v : rename(v)])), sessionId: session };
     if ("uuid" in next) {
       const kept = typeof line.parentUuid === "string" && !renamed.has(line.parentUuid) ? line.parentUuid : previous2;
@@ -2671,7 +2682,7 @@ function replay(repo, found, to, opts = {}) {
   const before = opts.fresh || opts.prompted && continued ? void 0 : to.existing(derived, cwd);
   if (before) return { session: derived, file: before, cwd, records: 0, existing: true };
   const session = opts.fresh || continued ? randomUUID() : derived;
-  const { file: file2, lines: lines2, records } = to.write(fork, all, cwd, pairs, session);
+  const { file: file2, lines: lines3, records } = to.write(fork, all, cwd, pairs, session);
   const state = loadState(target, session) ?? newState(session, file2, to.agent);
   if (records && state.chunks === 0) seed(target, state, records);
   const upTo = own.findIndex((r) => r.id === head);
@@ -2683,7 +2694,7 @@ function replay(repo, found, to, opts = {}) {
   Object.assign(state, about(head === lastTurn(read) ? read : own.slice(0, upTo + 1), state));
   saveState(target, state);
   recordSession(session, { project: target.top });
-  return { session, file: file2, cwd, records: lines2 };
+  return { session, file: file2, cwd, records: lines3 };
 }
 function replayedIds(records) {
   const map = /* @__PURE__ */ new Map();
@@ -2743,9 +2754,9 @@ function codexHooks(bin, undo) {
     add("Stop", "stop", 30);
     add("SessionEnd", "session-end", 3);
   }
-  const text3 = JSON.stringify({ ...config2, hooks }, null, 2) + "\n";
-  if (existsSync9(file2) && readFileSync5(file2, "utf8") === text3) return [];
-  writeFileSync5(file2, text3);
+  const text2 = JSON.stringify({ ...config2, hooks }, null, 2) + "\n";
+  if (existsSync9(file2) && readFileSync5(file2, "utf8") === text2) return [];
+  writeFileSync5(file2, text2);
   return undo ? [`took braid's hooks out of ${file2}`] : [`added braid's hooks to ${file2}, so braid saves Codex sessions too: open /hooks in Codex once to trust them`];
 }
 function agyHooks(bin, undo) {
@@ -2762,10 +2773,10 @@ function agyHooks(bin, undo) {
   if (undo && had === void 0) return [];
   const hook = (name, timeout) => ({ type: "command", command: `${shellWord(bin)} hook ${name} --agent antigravity`, timeout });
   const braid = { SessionStart: [hook("session-start", 15)], PostToolUse: [{ matcher: "*", hooks: [hook("post-tool-use", 10)] }], Stop: [hook("stop", 30)] };
-  const text3 = JSON.stringify(undo ? others : { ...others, braid }, null, 2) + "\n";
-  if (existsSync9(file2) && readFileSync5(file2, "utf8") === text3) return [];
+  const text2 = JSON.stringify(undo ? others : { ...others, braid }, null, 2) + "\n";
+  if (existsSync9(file2) && readFileSync5(file2, "utf8") === text2) return [];
   mkdirSync4(dirname2(file2), { recursive: true });
-  writeFileSync5(file2, text3);
+  writeFileSync5(file2, text2);
   return undo ? [`took braid's hooks out of ${file2}`] : [`added braid's hooks to ${file2}, so braid saves Antigravity CLI sessions too; agy lists them under /hooks`];
 }
 function removeOldGitHooks(cwd) {
@@ -2894,7 +2905,7 @@ function create(repo, name, path2, where2) {
   const sources = new Set(prior?.brain?.sources ?? []);
   for (const s of spec.sources ?? []) sources.add(s);
   const records = [];
-  const say = (role, text3) => records.push({ type: "message", id: randomUUID2(), time: now, role, content: role === "user" ? text3 : [{ type: "text", text: text3 }] });
+  const say = (role, text2) => records.push({ type: "message", id: randomUUID2(), time: now, role, content: role === "user" ? text2 : [{ type: "text", text: text2 }] });
   for (const t of spec.turns) {
     if ("copy" in t) {
       const m = TURN.exec(t.copy);
@@ -2930,17 +2941,17 @@ function create(repo, name, path2, where2) {
     return { session, state, added, fresh: !prior, before: prior?.turn ?? 0 };
   });
 }
-var text2 = (c) => typeof c === "string" ? c : Array.isArray(c) ? c.map((b) => typeof b === "string" ? b : b?.type === "text" && typeof b.text === "string" ? b.text : "").filter(Boolean).join("\n") : "";
+var text = (c) => typeof c === "string" ? c : Array.isArray(c) ? c.map((b) => typeof b === "string" ? b : b?.type === "text" && typeof b.text === "string" ? b.text : "").filter(Boolean).join("\n") : "";
 var clip2 = (s, max) => {
   const flat = s.replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}\u2026` : flat;
 };
-function lines(r) {
+function lines2(r) {
   if (r.type === "compaction") return [`summary: ${String(r.summary ?? "")}`];
   if (r.type !== "message" || !isTurn(r) || r.display === false) return [];
-  if (r.role === "tool") return [`\u2190 ${clip2(text2(r.content), 400)}`];
+  if (r.role === "tool") return [`\u2190 ${clip2(text(r.content), 400)}`];
   const out = [];
-  const said2 = text2(r.content).trim();
+  const said2 = text(r.content).trim();
   if (said2) out.push(`${r.role}: ${said2}`);
   for (const b of Array.isArray(r.content) ? r.content : [])
     if (b?.type === "tool_call") out.push(`\u2192 ${String(b.name)} ${clip2(JSON.stringify(b.arguments ?? {}), 300)}`);
@@ -2955,7 +2966,7 @@ function exportText(repo, session, after = 0) {
   const out = [head];
   for (const t of turnsOf(records, state?.turnsBefore)) {
     if (t.n <= after) continue;
-    const body = t.records.flatMap(lines);
+    const body = t.records.flatMap(lines2);
     if (!body.length) continue;
     out.push("", `## ${prefix}.${t.n}${t.start ? ` \xB7 ${day(t.start.time)}` : ", before its first prompt"}`, ...body);
   }
@@ -3047,18 +3058,18 @@ var CLAUDE_CODE = {
   title: "Claude Code",
   provider: "anthropic",
   write(fork, _all, cwd, pairs, session) {
-    const text3 = forkText(fork, session, cwd, pairs);
+    const text2 = forkText(fork, session, cwd, pairs);
     const file2 = claudeFile(session, cwd);
     mkdirSync5(dirname3(file2), { recursive: true });
-    writeFileSync6(file2, text3);
-    return { session, file: file2, lines: text3.split("\n").filter(Boolean).length };
+    writeFileSync6(file2, text2);
+    return { session, file: file2, lines: text2.split("\n").filter(Boolean).length };
   },
   existing: (session, cwd) => existsSync11(claudeFile(session, cwd)) ? claudeFile(session, cwd) : void 0,
   resume: (dir, session) => `cd ${shellWord(dir)} && ${claudeEnv()}claude --resume ${session}`
 };
-function outputsAnswerCalls(text3) {
+function outputsAnswerCalls(text2) {
   const custom = /* @__PURE__ */ new Set();
-  return text3.split("\n").map((l) => {
+  return text2.split("\n").map((l) => {
     if (!l) return l;
     const line = JSON.parse(l);
     const p = line.payload;
@@ -3090,9 +3101,9 @@ function codexText(fork, all, cwd, pairs, session, now) {
   let run2 = [];
   const flush = () => {
     if (!run2.length) return;
-    const [first, ...lines2] = converted(run2, cwd, pairs, session, now);
+    const [first, ...lines3] = converted(run2, cwd, pairs, session, now);
     made ??= first;
-    out.push(...lines2);
+    out.push(...lines3);
     run2 = [];
   };
   for (const r of sequence) {
@@ -3116,13 +3127,13 @@ var CODEX = {
   provider: "openai",
   write(fork, all, cwd, pairs, session) {
     const now = /* @__PURE__ */ new Date();
-    const text3 = codexText(fork, all, cwd, pairs, session, now);
+    const text2 = codexText(fork, all, cwd, pairs, session, now);
     const dir = join8(codexHome2(), "sessions", String(now.getFullYear()), pad(now.getMonth() + 1), pad(now.getDate()));
     mkdirSync5(dir, { recursive: true });
     const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
     const file2 = join8(dir, `rollout-${stamp}-${session}.jsonl`);
-    writeFileSync6(file2, text3);
-    return { session, file: file2, lines: text3.split("\n").filter(Boolean).length };
+    writeFileSync6(file2, text2);
+    return { session, file: file2, lines: text2.split("\n").filter(Boolean).length };
   },
   existing(session) {
     const root = join8(codexHome2(), "sessions");
@@ -3145,10 +3156,10 @@ var ANTIGRAVITY = {
       throw new Error(
         `a fork into Antigravity CLI must be a conversation agy wrote${foreign ? `, and this one holds records of ${sourceOf(foreign) ?? "braid"}` : ""}: agy resumes from a store of its own, protobuf steps in SQLite that Google does not document, which braid can copy but not yet write. Forking other agents' sessions into agy is planned.`
       );
-    const lines2 = copyConversation([...from][0], session, step);
+    const lines3 = copyConversation([...from][0], session, step);
     const named2 = (r) => `${r.id.slice(0, r.id.lastIndexOf("@"))}@${session.slice(0, 8)}`;
     const records = fork.path.map((r, i) => ({ ...r, id: named2(r), parentId: i ? named2(fork.path[i - 1]) : null }));
-    return { session, file: agyTranscript(session), lines: lines2, records };
+    return { session, file: agyTranscript(session), lines: lines3, records };
   },
   existing: (session) => existsSync11(agyDb(session)) ? agyTranscript(session) : void 0,
   resume: (dir, session) => `cd ${shellWord(dir)} && agy --conversation ${session}`,
@@ -3195,7 +3206,7 @@ function compare(what, transcript, stored, elsewhere, problems) {
     return by;
   };
   const saved = copies(stored);
-  const lines2 = copies(transcript);
+  const lines3 = copies(transcript);
   const nth = (rs) => {
     const seen = /* @__PURE__ */ new Map();
     return rs.map((r) => {
@@ -3204,7 +3215,7 @@ function compare(what, transcript, stored, elsewhere, problems) {
       return n;
     });
   };
-  const twice = [...saved].reduce((sum, [id, at]) => sum + Math.max(0, at.length - Math.max(1, lines2.get(id)?.length ?? 0)), 0);
+  const twice = [...saved].reduce((sum, [id, at]) => sum + Math.max(0, at.length - Math.max(1, lines3.get(id)?.length ?? 0)), 0);
   if (twice) problems.push(`${what}: ${twice} records are saved twice`);
   const tn = nth(transcript);
   const savedCopy = (r, i) => {
@@ -3216,7 +3227,7 @@ function compare(what, transcript, stored, elsewhere, problems) {
   if (missing.length) problems.push(`${what}: ${missing.length} records of the transcript are not saved, from: ${which(missing[0])}`);
   if (changed.length) problems.push(`${what}: ${changed.length} saved records differ from the transcript, from: ${which(changed[0])}`);
   const sn = nth(stored);
-  const order = stored.map((r, k) => lines2.get(r.id)?.[sn[k]]).filter((i) => i !== void 0);
+  const order = stored.map((r, k) => lines3.get(r.id)?.[sn[k]]).filter((i) => i !== void 0);
   const swaps = order.filter((i, k) => k > 0 && i < order[k - 1]).length;
   if (swaps) problems.push(`${what}: ${swaps} saved records are out of the transcript's order`);
   return transcript.length - missing.length;
@@ -3236,10 +3247,10 @@ var blocksOf = (l) => {
   const c = l.message?.content;
   return Array.isArray(c) ? c : [];
 };
-function resumeLines(lines2, head, stored, session) {
+function resumeLines(lines3, head, stored, session) {
   const byUuid = /* @__PURE__ */ new Map();
-  for (const l of lines2) if (typeof l.uuid === "string" && !byUuid.has(l.uuid)) byUuid.set(l.uuid, l);
-  const leaf = byUuid.get(head) ?? lines2.find((l) => typeof l.uuid === "string" && head.startsWith(`${l.uuid}:`));
+  for (const l of lines3) if (typeof l.uuid === "string" && !byUuid.has(l.uuid)) byUuid.set(l.uuid, l);
+  const leaf = byUuid.get(head) ?? lines3.find((l) => typeof l.uuid === "string" && head.startsWith(`${l.uuid}:`));
   const chain = [];
   const seen = /* @__PURE__ */ new Set();
   for (let l = leaf; l && !seen.has(l.uuid); l = typeof l.parentUuid === "string" ? byUuid.get(l.parentUuid) : void 0) {
@@ -3252,7 +3263,7 @@ function resumeLines(lines2, head, stored, session) {
   const response = (l) => l?.type === "assistant" ? l.message?.id : void 0;
   const holder = /* @__PURE__ */ new Map();
   const responses = /* @__PURE__ */ new Map();
-  for (const l of lines2) {
+  for (const l of lines3) {
     if (l.isSidechain) continue;
     for (const id of results(l)) if (!holder.has(id)) holder.set(id, l);
     if (typeof response(l) === "string" && !seen.has(l.uuid)) responses.set(response(l), [...responses.get(response(l)) ?? [], l]);
@@ -3261,7 +3272,7 @@ function resumeLines(lines2, head, stored, session) {
   const taken = new Set(chain);
   let waiting = [];
   const children = /* @__PURE__ */ new Map();
-  for (const l of lines2) if (typeof l.parentUuid === "string") children.set(l.parentUuid, [...children.get(l.parentUuid) ?? [], l]);
+  for (const l of lines3) if (typeof l.parentUuid === "string") children.set(l.parentUuid, [...children.get(l.parentUuid) ?? [], l]);
   const bring = (l) => {
     taken.add(l);
     waiting.push(l);
@@ -3274,7 +3285,7 @@ function resumeLines(lines2, head, stored, session) {
       if (r && linked(r)) bring(r);
     }
   };
-  const order = new Map(lines2.map((l, i) => [l, i]));
+  const order = new Map(lines3.map((l, i) => [l, i]));
   chain.forEach((l, i) => {
     if (l.type !== "assistant") {
       path2.push(...[...waiting, l].sort((a, b) => order.get(a) - order.get(b)));
@@ -3296,20 +3307,20 @@ function resumeLines(lines2, head, stored, session) {
   const tag = `@${session.slice(0, 8)}`;
   const mine = (l, i) => typeof l.uuid === "string" ? ids.has(l.uuid) : ids.has(`claude-line-${i + 1}${tag}`);
   const context = new Set(path2);
-  const from = chain[0]?.subtype === "compact_boundary" ? lines2.indexOf(chain[0]) : 0;
-  const last = lines2.findLastIndex((l, i) => mine(l, i));
-  return lines2.filter((l, i) => {
+  const from = chain[0]?.subtype === "compact_boundary" ? lines3.indexOf(chain[0]) : 0;
+  const last = lines3.findLastIndex((l, i) => mine(l, i));
+  return lines3.filter((l, i) => {
     if (i > last) return false;
     if (typeof l.uuid === "string" && kept.has(l.uuid)) return true;
     if (!mine(l, i)) return context.has(l);
     return i >= from && !SOURCE_ONLY.has(String(l.type));
   });
 }
-function canonical(lines2) {
-  const at = new Map(lines2.flatMap((l, i) => typeof l.uuid === "string" ? [[l.uuid, i]] : []));
+function canonical(lines3) {
+  const at = new Map(lines3.flatMap((l, i) => typeof l.uuid === "string" ? [[l.uuid, i]] : []));
   const parent = (v) => typeof v === "string" && at.has(v) ? `#${at.get(v)}` : "#elsewhere";
   const deep = (v) => typeof v === "string" ? at.has(v) ? `#${at.get(v)}` : v : Array.isArray(v) ? v.map(deep) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : v;
-  return lines2.map((l) => {
+  return lines3.map((l) => {
     const out = {};
     for (const [k, v] of Object.entries(l)) {
       if (k === "sessionId" || k === "cwd" || k === "isSidechain") continue;
@@ -3327,9 +3338,9 @@ var argsOf = (a) => {
     return a;
   }
 };
-function codexHistory(lines2) {
+function codexHistory(lines3) {
   let items = [];
-  for (const l of lines2) {
+  for (const l of lines3) {
     const p = l.payload;
     if (l.type === "response_item" && p) items.push(p);
     if (l.type === "compacted" && p) {
@@ -3339,9 +3350,9 @@ function codexHistory(lines2) {
   return items.flatMap((p) => {
     switch (p.type) {
       case "message": {
-        const text3 = itemText(p.content);
-        if (p.role === "developer" || p.role === "system" || p.role === "user" && CODEX_CONTEXT.test(text3)) return [];
-        return [stable({ message: p.role, text: text3.trim() })];
+        const text2 = itemText(p.content);
+        if (p.role === "developer" || p.role === "system" || p.role === "user" && CODEX_CONTEXT.test(text2)) return [];
+        return [stable({ message: p.role, text: text2.trim() })];
       }
       case "reasoning":
         return [stable({ reasoning: p.encrypted_content ?? null })];
@@ -3407,14 +3418,14 @@ function verify(repo, session) {
   const head = lastTurn(stored) ?? stored.at(-1)?.id;
   if (head && format === "codex") {
     const fork = forkRecords(all, stored, head);
-    const lines2 = codexText(fork, all, "/", [], session, /* @__PURE__ */ new Date()).split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    const forked = codexHistory(lines2);
+    const lines3 = codexText(fork, all, "/", [], session, /* @__PURE__ */ new Date()).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const forked = codexHistory(lines3);
     if (state.transcript && existsSync12(state.transcript)) {
       const rollout = readLines(state.transcript, state.cursor?.offset);
       const own = rollout.slice(1).map(stable);
-      const tail = lines2.slice(-own.length).map(stable);
+      const tail = lines3.slice(-own.length).map(stable);
       const at = own.findIndex((l, i2) => l !== tail[i2]);
-      if (lines2.length <= own.length || at >= 0) problems.push(`loads: a fork holds the rollout's lines otherwise, from line ${(at < 0 ? 0 : at) + 2}: ${(own[at] ?? "").slice(0, 120)}`);
+      if (lines3.length <= own.length || at >= 0) problems.push(`loads: a fork holds the rollout's lines otherwise, from line ${(at < 0 ? 0 : at) + 2}: ${(own[at] ?? "").slice(0, 120)}`);
       const resumed = codexHistory(rollout);
       const i = resumed.findIndex((l, n) => l !== forked[n]);
       if (i >= 0 || resumed.length !== forked.length) {
@@ -3424,17 +3435,17 @@ function verify(repo, session) {
     } else checked.push(`loads: ${forked.length} items in a fork`);
   } else if (head && format === "claude-code") {
     const fork = forkRecords(all, stored, head);
-    const text3 = forkText(fork, session, "/");
+    const text2 = forkText(fork, session, "/");
     const onPath = new Set(fork.path.map((r) => r.id));
     const written = fork.records.filter((r) => r.type === "message" && (isNative(r) || onPath.has(r.id)));
     const original = replayedIds(fork.records);
-    const back = new Map(nativeIds(claudeCode.toAtxf(text3, { integrity: false }).records).map((r) => [original.get(r.id) ?? r.id, r]));
+    const back = new Map(nativeIds(claudeCode.toAtxf(text2, { integrity: false }).records).map((r) => [original.get(r.id) ?? r.id, r]));
     const lost = written.filter((r) => !back.has(r.id) || said(back.get(r.id)) !== said(r));
     if (lost.length) problems.push(`loads: ${lost.length} of the ${written.length} messages a fork writes read back otherwise, from: ${describe(lost[0], 80)}`);
     const since = fork.path[0]?.type === "custom" && String(fork.path[0].name ?? "").includes("compact") ? " since the last compaction" : "";
     if (state.transcript && existsSync12(state.transcript)) {
       const resumed = canonical(resumeLines(readLines(state.transcript, state.cursor?.offset), head, stored, session));
-      const forked = canonical(text3.split("\n").filter(Boolean).map((l) => JSON.parse(l)));
+      const forked = canonical(text2.split("\n").filter(Boolean).map((l) => JSON.parse(l)));
       const at = resumed.findIndex((l, i) => l !== forked[i]);
       if (at >= 0 || resumed.length !== forked.length) {
         const i = at >= 0 ? at : Math.min(resumed.length, forked.length);
@@ -3601,7 +3612,7 @@ function computeStatus(repo, session) {
   const state = loadState(repo, session);
   return { session, saved: (state?.chunks ?? 0) > 0, broken: state?.verified?.ok === false };
 }
-var plain = (_tone, text3) => text3;
+var plain = (_tone, text2) => text2;
 var SGR = {
   quiet: ["2", "22"],
   broken: ["31", "39"],
@@ -3712,14 +3723,14 @@ function needSession(flag) {
   if (!session) throw new Error("no session: run inside an agent session with braid installed, or pass --session <id>");
   return session;
 }
-function page(text3) {
+function page(text2) {
   const rows = process.stdout.rows ?? 0;
-  if (!process.stdout.isTTY || text3.split("\n").length < rows) {
-    process.stdout.write(text3);
+  if (!process.stdout.isTTY || text2.split("\n").length < rows) {
+    process.stdout.write(text2);
     return;
   }
-  const r = spawnSync3(process.env.PAGER || "less", { input: text3, stdio: ["pipe", "inherit", "inherit"], shell: true, env: { LESS: "FRX", ...process.env } });
-  if (r.error || r.status === 127) process.stdout.write(text3);
+  const r = spawnSync3(process.env.PAGER || "less", { input: text2, stdio: ["pipe", "inherit", "inherit"], shell: true, env: { LESS: "FRX", ...process.env } });
+  if (r.error || r.status === 127) process.stdout.write(text2);
 }
 var named = (repo, session) => {
   const turn = loadState(repo, session)?.turn;
@@ -3876,18 +3887,18 @@ function main(argv) {
       const { repo, session } = oneSession(here(), args[0], current);
       const records = readRecords(repo, session);
       if (!records.length) throw new Error(`${session.slice(0, 8)} is not saved here`);
-      const lines2 = [];
+      const lines3 = [];
       const prefix = prefixOf(repo, session);
       for (const t of turnsOf(records, loadState(repo, session)?.turnsBefore)) {
         if (!t.start) continue;
         if (opts.records === true) {
-          for (const r of t.records.filter(isTurn)) lines2.push(`${`${prefix}.${t.n}`.padEnd(12)}  ${(r.role ?? r.type).padEnd(9)} ${describe(r, 160).split("\n")[0]}`);
+          for (const r of t.records.filter(isTurn)) lines3.push(`${`${prefix}.${t.n}`.padEnd(12)}  ${(r.role ?? r.type).padEnd(9)} ${describe(r, 160).split("\n")[0]}`);
         } else {
           const did = turnDetail(t.records);
-          lines2.push(`${`${prefix}.${t.n}`.padEnd(12)}  ${promptLine(t.start)}${did ? `  (${did})` : ""}`);
+          lines3.push(`${`${prefix}.${t.n}`.padEnd(12)}  ${promptLine(t.start)}${did ? `  (${did})` : ""}`);
         }
       }
-      page(lines2.length ? `${lines2.join("\n")}
+      page(lines3.length ? `${lines3.join("\n")}
 ` : "");
       return 0;
     }
