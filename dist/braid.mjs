@@ -2526,7 +2526,7 @@ function turnDetail(records) {
 }
 
 // src/version.ts
-var VERSION = "0.6.2";
+var VERSION = "0.6.3";
 
 // src/save.ts
 function actorId(repo) {
@@ -3329,6 +3329,7 @@ function codexLineOf(r) {
   const line = n?.source === "codex" && n.records?.length === 1 ? n.records[0] : void 0;
   return line && typeof line === "object" ? line : void 0;
 }
+var withProvider = (line) => ({ ...line, payload: { model_provider: CODEX.provider, ...line.payload } });
 function converted(records, cwd, pairs, session, now) {
   const prepared = linear(resultsFirst(batched(forModel(rewrite(asCodexShowed(asClaudeCodeShowed(records), "codex"), pairs), CODEX.provider).map(asText))));
   const header2 = { type: "transcript", atxf: "0.1", id: session, time: now.toISOString(), source: { agent: "braid", sessionId: session }, workspace: { cwd } };
@@ -3339,7 +3340,7 @@ function codexText(fork, all, cwd, pairs, session, now) {
   const path2 = kept.length ? [...fork.path.slice(0, 2), ...kept, ...fork.path.slice(2)] : fork.path;
   const onPath = new Set(path2.map((r) => r.id));
   const sequence = [...path2, ...fork.records.filter((r) => codexLineOf(r) && !onPath.has(r.id))];
-  if (!sequence.some((r) => codexLineOf(r))) return outputsAnswerCalls(converted(path2, cwd, pairs, session, now).map((l) => JSON.stringify(l)).join("\n") + "\n");
+  if (!sequence.some((r) => codexLineOf(r))) return outputsAnswerCalls(converted(path2, cwd, pairs, session, now).map((l, i) => JSON.stringify(i === 0 ? withProvider(l) : l)).join("\n") + "\n");
   const out = [];
   let meta;
   let made;
@@ -3364,7 +3365,7 @@ function codexText(fork, all, cwd, pairs, session, now) {
   const stamp = now.toISOString();
   const payload = meta ? { ...rewrite(meta.payload, pairs), id: session, ...meta.payload.session_id ? { session_id: session } : {}, timestamp: stamp, cwd } : void 0;
   const head = meta ? { ...meta, timestamp: stamp, payload } : made ?? { timestamp: stamp, type: "session_meta", payload: { id: session, timestamp: stamp, cwd, originator: "atxf", cli_version: "0.0.0", source: "cli" } };
-  return outputsAnswerCalls([head, ...out].map((l) => JSON.stringify(l)).join("\n") + "\n");
+  return outputsAnswerCalls([withProvider(head), ...out].map((l) => JSON.stringify(l)).join("\n") + "\n");
 }
 var CODEX = {
   agent: "codex",

@@ -185,6 +185,13 @@ export function codexLineOf(r: Rec): Line | undefined {
   return line && typeof line === "object" ? (line as Line) : undefined;
 }
 
+/**
+ * A session_meta with the model provider Codex resumes the session with. Codex 0.169 and later refuse a session
+ * that names none ("Model provider unavailable"), and keep what they first read of a session in their own
+ * database; ATXF's converter names none. A session Codex wrote keeps its own.
+ */
+const withProvider = (line: Line): Line => ({ ...line, payload: { model_provider: CODEX.provider, ...(line.payload as Line) } });
+
 /** Records of other agents as Codex lines: the conversation as their model read it, converted by ATXF. The first line is a session_meta. */
 function converted(records: Rec[], cwd: string, pairs: [string, string][], session: string, now: Date): Line[] {
   const prepared = linear(resultsFirst(batched(forModel(rewrite(asCodexShowed(asClaudeCodeShowed(records), "codex"), pairs), CODEX.provider).map(asText))));
@@ -210,7 +217,7 @@ export function codexText(fork: ForkRecords, all: Map<string, Rec>, cwd: string,
   const path = kept.length ? [...fork.path.slice(0, 2), ...kept, ...fork.path.slice(2)] : fork.path;
   const onPath = new Set(path.map((r) => r.id));
   const sequence = [...path, ...fork.records.filter((r) => codexLineOf(r) && !onPath.has(r.id))];
-  if (!sequence.some((r) => codexLineOf(r))) return outputsAnswerCalls(converted(path, cwd, pairs, session, now).map((l) => JSON.stringify(l)).join("\n") + "\n");
+  if (!sequence.some((r) => codexLineOf(r))) return outputsAnswerCalls(converted(path, cwd, pairs, session, now).map((l, i) => JSON.stringify(i === 0 ? withProvider(l) : l)).join("\n") + "\n");
   const out: Line[] = [];
   let meta: Line | undefined;
   let made: Line | undefined;
@@ -235,7 +242,7 @@ export function codexText(fork: ForkRecords, all: Map<string, Rec>, cwd: string,
   const stamp = now.toISOString();
   const payload = meta ? { ...rewrite(meta.payload as Line, pairs), id: session, ...((meta.payload as Line).session_id ? { session_id: session } : {}), timestamp: stamp, cwd } : undefined;
   const head = meta ? { ...meta, timestamp: stamp, payload } : (made ?? { timestamp: stamp, type: "session_meta", payload: { id: session, timestamp: stamp, cwd, originator: "atxf", cli_version: "0.0.0", source: "cli" } });
-  return outputsAnswerCalls([head, ...out].map((l) => JSON.stringify(l)).join("\n") + "\n");
+  return outputsAnswerCalls([withProvider(head), ...out].map((l) => JSON.stringify(l)).join("\n") + "\n");
 }
 
 export const CODEX: Harness = {

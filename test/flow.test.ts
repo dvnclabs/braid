@@ -255,7 +255,7 @@ test("a session continues in Codex: braid fork --to codex writes what the model 
   assert.match(files[0]!, new RegExp(`^\\d{4}/\\d{2}/\\d{2}/rollout-\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-${id}\\.jsonl$`));
   const lines = readFileSync(join(codexHome, "sessions", files[0]!), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(lines[0].type, "session_meta");
-  assert.deepEqual([lines[0].payload.id, lines[0].payload.cwd], [id, realpathSync(elsewhere)]);
+  assert.deepEqual([lines[0].payload.id, lines[0].payload.cwd, lines[0].payload.model_provider], [id, realpathSync(elsewhere), "openai"]);
   // One line of history, as the model read it: what the compaction kept after its summary, both calls, then both
   // results, a failed one as its text, then the note on it, with paths moved to the new directory. The typed message
   // is the user's, and the notice a note for the model. Reasoning signed for Claude is left out.
