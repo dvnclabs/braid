@@ -262,8 +262,10 @@ export function replay(repo: Repo, found: Found, to: Harness, opts: { cwd?: stri
   const state = loadState(target, session) ?? newState(session, file, to.agent);
   if (records && state.chunks === 0) seed(target, state, records);
   const upTo = own.findIndex((r) => r.id === head);
-  const turn = own.slice(0, upTo + 1).filter(startsTurn).length;
+  const turn = (loadState(repo, found.session)?.turnsBefore ?? 0) + own.slice(0, upTo + 1).filter(startsTurn).length;
   state.forkedFrom = { session: found.session, turn };
+  // A fork written after a compaction holds only what came after it: the turns before are its source's, and keep their numbers.
+  state.turnsBefore = turn - (records ?? fork.records).filter(startsTurn).length;
   state.written = existsSync(file) ? statSync(file).size : 0;
   // Until its first save counts the turns of its own file, a fork stands at the turn it forks from.
   state.turn = turn;

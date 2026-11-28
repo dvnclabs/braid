@@ -1,11 +1,16 @@
 // Turns. A turn is a prompt you typed and everything the agent did until it
 // stopped. Each has a name, <session>.<n>, numbered in the order of the
 // session's file. A fork's file holds the history it was written from, so a
-// fork continues the numbering of the session it forks.
+// fork continues the numbering of the session it forks. One written after a
+// compaction holds only what came after it: its state notes how many turns of
+// its line come before its file's first, so its turns keep their numbers, and
+// those it leaves out are its source's.
+import { uuidFor } from "@leostera/atxf/claude-code";
 import { readRecords } from "./store.ts";
 import type { Found } from "./load.ts";
 import { isPrompt, lastTurn, nativeLine, type Rec } from "./records.ts";
-import type { Repo } from "./repo.ts";
+import { repoFor, type Repo } from "./repo.ts";
+import { loadState } from "./state.ts";
 
 export const startsTurn = (r: Rec): boolean => isPrompt(r);
 
@@ -30,15 +35,17 @@ const compacts = (r: Rec): boolean => r.type === "compaction" || nativeLine(r)?.
  * turn's last answer starts the next turn: Claude Code compacts as the next
  * prompt goes out, so a fork from the end of a turn holds the turn as it
  * ended, before the compaction. One in the middle of a turn is the turn's.
+ * `before` is the number of turns of the session's line before its file's
+ * first, for a fork that holds only what came after a compaction.
  */
-export function turnsOf(records: Rec[]): TurnRecords[] {
-  const out: TurnRecords[] = [{ n: 0, records: [] }];
+export function turnsOf(records: Rec[], before = 0): TurnRecords[] {
+  const out: TurnRecords[] = [{ n: before, records: [] }];
   for (const r of records) {
     if (startsTurn(r)) {
-      const before = out.at(-1)!.records;
-      const answered = before.findLastIndex((x) => x.type === "message" && x.role === "assistant");
-      const from = before.findIndex((x, i) => i > answered && compacts(x));
-      out.push({ n: out.length, start: r, records: from >= 0 ? before.splice(from) : [] });
+      const prior = out.at(-1)!.records;
+      const answered = prior.findLastIndex((x) => x.type === "message" && x.role === "assistant");
+      const from = prior.findIndex((x, i) => i > answered && compacts(x));
+      out.push({ n: before + out.length, start: r, records: from >= 0 ? prior.splice(from) : [] });
     }
     out.at(-1)!.records.push(r);
   }
@@ -46,16 +53,39 @@ export function turnsOf(records: Rec[]): TurnRecords[] {
 }
 
 export interface Turn {
+  /** The project that keeps the session the turn is in. */
+  repo: Repo;
   found: Found;
   n: number;
   /** The turn's last record, which a fork continues from. */
   until: string;
 }
 
+/** Turn `n` of a session's line, with the session that holds it: a turn a fork's file leaves out is the session's it forks. */
+function turnOf(repo: Repo, session: string, n: number): { repo: Repo; session: string; turn: TurnRecords } | undefined {
+  const state = loadState(repo, session);
+  const before = state?.turnsBefore ?? 0;
+  if (state?.forkedFrom && n <= before) return turnOf(repoFor(state.forkedFrom.session, repo.top), state.forkedFrom.session, n);
+  const turn = turnsOf(readRecords(repo, session), before).find((t) => t.n === n && t.start);
+  return turn && { repo, session, turn };
+}
+
 /** Turn `n` of a session. */
 export function findTurn(repo: Repo, found: Found, n: number): Turn | undefined {
-  const t = turnsOf(readRecords(repo, found.session)).find((t) => t.n === n && t.start);
-  return t && lastTurn(t.records) ? { found, n, until: t.records.at(-1)!.id } : undefined;
+  const t = turnOf(repo, found.session, n);
+  return t && lastTurn(t.turn.records) ? { repo: t.repo, found: { session: t.session }, n, until: t.turn.records.at(-1)!.id } : undefined;
+}
+
+/**
+ * For a fork braid wrote before it noted them: the turns of its line its file
+ * leaves out, found from where the turn it forks from ends in its file.
+ */
+export function leftOut(repo: Repo, from: { session: string; turn: number }, records: Rec[]): number {
+  const source = turnOf(repoFor(from.session, repo.top), from.session, from.turn);
+  const index = new Map(records.map((r, i) => [r.id, i] as const));
+  // A fork into Claude Code writes each record under a uuid made from its id, and is saved under it.
+  const at = (source?.turn.records ?? []).reduce((max, r) => Math.max(max, index.get(r.id) ?? index.get(uuidFor(r.id)) ?? -1), -1);
+  return at < 0 ? 0 : Math.max(0, from.turn - records.slice(0, at + 1).filter(startsTurn).length);
 }
 
 const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "edit", "write", "write_file"]);

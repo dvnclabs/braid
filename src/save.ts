@@ -10,7 +10,7 @@ import { checkoutOf, ensureStore, projectOf, repoAt, repoFor, type Repo } from "
 import { knownEntries, recordSession, sessionsOnMachine, type OnMachine } from "./registry.ts";
 import { loadState, newState, saveState, withLock, type SessionState } from "./state.ts";
 import { formatOf, intact, readWindow, START, type Format, type Window } from "./transcript.ts";
-import { startsTurn } from "./turns.ts";
+import { leftOut, startsTurn } from "./turns.ts";
 import { VERSION } from "./version.ts";
 
 export function actorId(repo: Repo): string {
@@ -115,9 +115,13 @@ export function save(repo: Repo, session: string, transcript?: string, opts: { a
       if (!window) break;
     }
     saveState(repo, state);
-    // A session's first save, or one saved before braid counted turns: its turns, counted in its file.
-    if (state.chunks > 0 && (firstSave || state.turn === undefined)) {
-      state.turn = readRecords(repo, session).filter(startsTurn).length;
+    // A session's first save, or one saved before braid counted turns: its turns, counted in its file, after those it leaves out.
+    // A fork braid wrote before it noted those: once, from the session it forks.
+    const unnumbered = state.chunks > 0 && !!state.forkedFrom && state.turnsBefore === undefined;
+    if (state.chunks > 0 && (firstSave || state.turn === undefined || unnumbered)) {
+      const records = readRecords(repo, session);
+      if (unnumbered) state.turnsBefore = leftOut(repo, state.forkedFrom!, records);
+      state.turn = (state.turnsBefore ?? 0) + records.filter(startsTurn).length;
       saveState(repo, state);
     }
     return { added, state };

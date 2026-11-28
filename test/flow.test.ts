@@ -396,6 +396,36 @@ test("a fork from a turn between two compactions holds the compaction before the
   const lines = readFileSync(join(codexHome, "sessions", file), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   const said = lines.slice(1).map(({ type, payload: p }) => (type === "compacted" ? `compacted: ${p.message}` : `${p.role}: ${p.content.map((c: { text: string }) => c.text).join("")}`));
   assert.deepEqual(said, ["compacted: Summary one: the migration is planned and the schema written.", "assistant: Wrote the schema.", "user: Add the indexes.", "assistant: Added the indexes."]);
+
+  // A fork from after the second compaction holds only turn 5 of the line, and keeps its number: its next turn is 6.
+  const fork = braid(s.env, repo, ["fork", "5b0e2c1a.5", "--cwd", repo, "--new"]);
+  const id = /--resume (\S+)/.exec(fork.stdout)![1]!;
+  const forkFile = join(projects, `${id}.jsonl`);
+  let parent = readFileSync(forkFile, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((l) => l.uuid && l.message).at(-1).uuid;
+  for (const [type, text] of [["user", "Tag the release."], ["assistant", "Tagged v1."]] as const) {
+    const uuid = `f0000000-0000-4000-8000-00000000000${type === "user" ? 1 : 2}`;
+    const message = type === "user" ? { role: "user", content: text } : { id: "msg_f", type: "message", role: "assistant", model: "claude-sonnet-5-5", content: [{ type: "text", text }] };
+    appendFileSync(forkFile, JSON.stringify({ parentUuid: parent, isSidechain: false, type, uuid, timestamp: "2026-11-09T11:00:00.000Z", cwd: repo, sessionId: id, version: "2.1.316", message }) + "\n");
+    parent = uuid;
+  }
+  const stopFork = () => braid(s.env, repo, ["hook", "stop"], JSON.stringify({ session_id: id, transcript_path: forkFile, cwd: repo }));
+  stopFork();
+  const forkLog = () => braid(s.env, repo, ["log", id]).stdout.split("\n").filter(Boolean).map((l) => l.replace(/ +/g, " "));
+  assert.deepEqual(forkLog(), [`${id.slice(0, 8)}.5 Ship it.`, `${id.slice(0, 8)}.6 Tag the release.`]);
+  const status = braid(s.env, repo, ["statusline"], JSON.stringify({ session_id: id, workspace: { current_dir: repo } }), { NO_COLOR: "1" }).stdout;
+  assert.match(status, new RegExp(`· ${id.slice(0, 8)}\\.6 ·`));
+  // The turns it leaves out are the session's it forks; those it holds, its own.
+  assert.match(braid(s.env, repo, ["fork", `${id.slice(0, 8)}.3`, "--cwd", repo, "--new"]).stdout, /up to 5b0e2c1a\.3 as a new/);
+  assert.match(braid(s.env, repo, ["fork", `${id.slice(0, 8)}.6`, "--cwd", repo, "--new"]).stdout, new RegExp(`up to ${id.slice(0, 8)}\\.6 as a new`));
+
+  // A fork braid wrote before it noted those turns, numbered from its file's first, gets its numbers on its next save.
+  const statePath = join(repo, ".braid", "sessions", `${id}.json`);
+  const { turnsBefore, ...old } = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.equal(turnsBefore, 4);
+  writeFileSync(statePath, JSON.stringify({ ...old, turn: 2 }));
+  stopFork();
+  assert.deepEqual(forkLog(), [`${id.slice(0, 8)}.5 Ship it.`, `${id.slice(0, 8)}.6 Tag the release.`]);
+  assert.equal(JSON.parse(readFileSync(statePath, "utf8")).turn, 6);
 });
 
 test("a fork holds what Claude Code reads to resume: what a compaction kept, parallel calls beside the chain, notes, messages typed mid-turn, and the session's settings", () => {

@@ -2209,22 +2209,35 @@ var startsTurn = (r) => isPrompt(r);
 var turnName = (session, n) => `${session.slice(0, 8)}.${n}`;
 var TURN = /^(.*)\.(\d+)$/;
 var compacts = (r) => r.type === "compaction" || nativeLine(r)?.subtype === "compact_boundary";
-function turnsOf(records) {
-  const out = [{ n: 0, records: [] }];
+function turnsOf(records, before = 0) {
+  const out = [{ n: before, records: [] }];
   for (const r of records) {
     if (startsTurn(r)) {
-      const before = out.at(-1).records;
-      const answered = before.findLastIndex((x) => x.type === "message" && x.role === "assistant");
-      const from = before.findIndex((x, i) => i > answered && compacts(x));
-      out.push({ n: out.length, start: r, records: from >= 0 ? before.splice(from) : [] });
+      const prior = out.at(-1).records;
+      const answered = prior.findLastIndex((x) => x.type === "message" && x.role === "assistant");
+      const from = prior.findIndex((x, i) => i > answered && compacts(x));
+      out.push({ n: before + out.length, start: r, records: from >= 0 ? prior.splice(from) : [] });
     }
     out.at(-1).records.push(r);
   }
   return out;
 }
+function turnOf(repo, session, n) {
+  const state = loadState(repo, session);
+  const before = state?.turnsBefore ?? 0;
+  if (state?.forkedFrom && n <= before) return turnOf(repoFor(state.forkedFrom.session, repo.top), state.forkedFrom.session, n);
+  const turn = turnsOf(readRecords(repo, session), before).find((t) => t.n === n && t.start);
+  return turn && { repo, session, turn };
+}
 function findTurn(repo, found, n) {
-  const t = turnsOf(readRecords(repo, found.session)).find((t2) => t2.n === n && t2.start);
-  return t && lastTurn(t.records) ? { found, n, until: t.records.at(-1).id } : void 0;
+  const t = turnOf(repo, found.session, n);
+  return t && lastTurn(t.turn.records) ? { repo: t.repo, found: { session: t.session }, n, until: t.turn.records.at(-1).id } : void 0;
+}
+function leftOut(repo, from, records) {
+  const source = turnOf(repoFor(from.session, repo.top), from.session, from.turn);
+  const index = new Map(records.map((r, i) => [r.id, i]));
+  const at = (source?.turn.records ?? []).reduce((max, r) => Math.max(max, index.get(r.id) ?? index.get(uuidFor(r.id)) ?? -1), -1);
+  return at < 0 ? 0 : Math.max(0, from.turn - records.slice(0, at + 1).filter(startsTurn).length);
 }
 var EDITS = /* @__PURE__ */ new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "edit", "write", "write_file"]);
 function patchedFiles(patch) {
@@ -2261,7 +2274,7 @@ function turnDetail(records) {
 }
 
 // src/version.ts
-var VERSION = "0.5.0";
+var VERSION = "0.5.1";
 
 // src/save.ts
 function actorId(repo) {
@@ -2338,8 +2351,11 @@ function save(repo, session, transcript, opts = {}) {
       if (!window) break;
     }
     saveState(repo, state);
-    if (state.chunks > 0 && (firstSave || state.turn === void 0)) {
-      state.turn = readRecords(repo, session).filter(startsTurn).length;
+    const unnumbered = state.chunks > 0 && !!state.forkedFrom && state.turnsBefore === void 0;
+    if (state.chunks > 0 && (firstSave || state.turn === void 0 || unnumbered)) {
+      const records = readRecords(repo, session);
+      if (unnumbered) state.turnsBefore = leftOut(repo, state.forkedFrom, records);
+      state.turn = (state.turnsBefore ?? 0) + records.filter(startsTurn).length;
       saveState(repo, state);
     }
     return { added, state };
@@ -2656,8 +2672,9 @@ function replay(repo, found, to, opts = {}) {
   const state = loadState(target, session) ?? newState(session, file2, to.agent);
   if (records && state.chunks === 0) seed(target, state, records);
   const upTo = own.findIndex((r) => r.id === head);
-  const turn = own.slice(0, upTo + 1).filter(startsTurn).length;
+  const turn = (loadState(repo, found.session)?.turnsBefore ?? 0) + own.slice(0, upTo + 1).filter(startsTurn).length;
   state.forkedFrom = { session: found.session, turn };
+  state.turnsBefore = turn - (records ?? fork.records).filter(startsTurn).length;
   state.written = existsSync8(file2) ? statSync3(file2).size : 0;
   state.turn = turn;
   Object.assign(state, about(head === lastTurn(read) ? read : own.slice(0, upTo + 1), state));
@@ -3719,7 +3736,7 @@ function main(argv) {
       const records = readRecords(repo, session);
       if (!records.length) throw new Error(`${session.slice(0, 8)} is not saved here`);
       const lines = [];
-      for (const t of turnsOf(records)) {
+      for (const t of turnsOf(records, loadState(repo, session)?.turnsBefore)) {
         if (!t.start) continue;
         if (opts.records === true) {
           for (const r of t.records.filter(isTurn)) lines.push(`${turnName(session, t.n).padEnd(12)}  ${(r.role ?? r.type).padEnd(9)} ${describe(r, 160).split("\n")[0]}`);
@@ -3754,7 +3771,7 @@ braid fork --new writes another.` : `braid: wrote ${what} as a new ${to.title} s
         const { repo: kept2, session: session2 } = oneSession(repo, m[1] || void 0, current);
         const turn = findTurn(kept2, { session: session2 }, Number(m[2]));
         if (!turn) throw new Error(`${session2.slice(0, 8)} has no turn ${m[2]}; braid log lists its turns`);
-        out(wrote(`the conversation up to ${turnName(session2, turn.n)}`, replay(kept2, { session: session2 }, to, { cwd: str("cwd"), fresh, until: turn.until, prompted: !!prompt })));
+        out(wrote(`the conversation up to ${turnName(turn.found.session, turn.n)}`, replay(turn.repo, turn.found, to, { cwd: str("cwd"), fresh, until: turn.until, prompted: !!prompt })));
         return 0;
       }
       const { repo: kept, session } = oneSession(repo, target, current);

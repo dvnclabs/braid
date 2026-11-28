@@ -268,7 +268,7 @@ function main(argv: string[]): number {
       const records = readRecords(repo, session);
       if (!records.length) throw new Error(`${session.slice(0, 8)} is not saved here`);
       const lines: string[] = [];
-      for (const t of turnsOf(records)) {
+      for (const t of turnsOf(records, loadState(repo, session)?.turnsBefore)) {
         if (!t.start) continue;
         if (opts.records === true) {
           // Each record, under its turn's name.
@@ -308,7 +308,8 @@ function main(argv: string[]): number {
         const { repo: kept, session } = oneSession(repo, m[1] || undefined, current);
         const turn = findTurn(kept, { session }, Number(m[2]));
         if (!turn) throw new Error(`${session.slice(0, 8)} has no turn ${m[2]}; braid log lists its turns`);
-        out(wrote(`the conversation up to ${turnName(session, turn.n)}`, replay(kept, { session }, to, { cwd: str("cwd"), fresh, until: turn.until, prompted: !!prompt })));
+        // A turn a fork's file leaves out, from before a compaction, is forked from the session that holds it.
+        out(wrote(`the conversation up to ${turnName(turn.found.session, turn.n)}`, replay(turn.repo, turn.found, to, { cwd: str("cwd"), fresh, until: turn.until, prompted: !!prompt })));
         return 0;
       }
       const { repo: kept, session } = oneSession(repo, target, current);
