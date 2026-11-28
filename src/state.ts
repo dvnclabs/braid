@@ -25,6 +25,8 @@ export interface SessionState {
   agents?: Record<string, { cursor: Cursor; last?: string; linked?: boolean }>;
   /** The session and turn `braid fork` wrote this one from; its file holds that history too. */
   forkedFrom?: { session: string; turn: number };
+  /** For an agent braid create wrote: who it is, what each of its starts begins with, and what it was built from. */
+  brain?: { about?: string; kickoff?: string; sources: string[]; at: string };
   /** For a fork: the turns of its line before the first its file holds, as one written after a compaction holds only what came after it. */
   turnsBefore?: number;
   /** The last braid verify, run when the session ended. */

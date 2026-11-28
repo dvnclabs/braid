@@ -2,7 +2,7 @@
 
 // src/cli.ts
 import { spawn as spawn2, spawnSync as spawnSync3 } from "node:child_process";
-import { appendFileSync as appendFileSync3, existsSync as existsSync16, mkdirSync as mkdirSync7, readFileSync as readFileSync9, statSync as statSync5 } from "node:fs";
+import { appendFileSync as appendFileSync3, existsSync as existsSync16, mkdirSync as mkdirSync7, readFileSync as readFileSync10, statSync as statSync5 } from "node:fs";
 import { basename as basename2, join as join13 } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -174,7 +174,7 @@ var PromptState = class {
   }
   snapshot() {
     return {
-      instructions: [...this.sections].map(([name, text2]) => ({ name, text: text2 })),
+      instructions: [...this.sections].map(([name, text3]) => ({ name, text: text3 })),
       tools: [...this.tools.values()]
     };
   }
@@ -256,8 +256,8 @@ function canonicalJson(value) {
   }
   return JSON.stringify(value);
 }
-function sha256(text2) {
-  return createHash("sha256").update(text2).digest("hex");
+function sha256(text3) {
+  return createHash("sha256").update(text3).digest("hex");
 }
 
 // node_modules/@leostera/atxf/dist/integrity.js
@@ -269,8 +269,8 @@ var DOMAIN = {
   record: "atxf/0.1/record\n",
   chain: "atxf/0.1/chain\n"
 };
-function digest(domain, text2) {
-  return `sha256:${sha256(domain + text2)}`;
+function digest(domain, text3) {
+  return `sha256:${sha256(domain + text3)}`;
 }
 function withoutHash(record) {
   const { hash: _, ...rest } = record;
@@ -373,10 +373,10 @@ function jsonlLine(value) {
 `;
 }
 var jsonl = {
-  parse(text2) {
+  parse(text3) {
     const units2 = [];
     let leading = "";
-    for (const line of text2.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
+    for (const line of text3.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
       if (line.trim() === "") {
         if (units2.length === 0)
           leading += line;
@@ -437,13 +437,13 @@ function nativeUnits(transcript, canonical2 = jsonlLine) {
 
 // node_modules/@leostera/atxf/dist/codec.js
 function defineConverter(spec, defaults = {}) {
-  const toAtxf = (text2, options = {}) => {
+  const toAtxf = (text3, options = {}) => {
     const integrity = options.integrity ?? defaults.integrity ?? true;
-    const units2 = spec.framing.parse(text2);
+    const units2 = spec.framing.parse(text3);
     const carried = spec.carrier.detach(units2);
     if (!carried) {
       const decoded2 = spec.decode(units2, { known: /* @__PURE__ */ new Map(), ids: new IdAllocator() });
-      const header2 = { ...decoded2.header, fidelity: { ...decoded2.header.fidelity, nativeDigest: nativeDigest(text2) } };
+      const header2 = { ...decoded2.header, fidelity: { ...decoded2.header.fidelity, nativeDigest: nativeDigest(text3) } };
       const transcript2 = { header: header2, records: decoded2.records };
       return integrity ? addIntegrity(transcript2) : transcript2;
     }
@@ -468,10 +468,10 @@ function defineConverter(spec, defaults = {}) {
     const carry = options.carry ?? true;
     const sameSession = options.sessionId === void 0 || options.sessionId === transcript.header.source.sessionId;
     if (carry && sameSession && isPureNative(transcript, spec.agent)) {
-      const text2 = spec.framing.print(nativeUnits(transcript, spec.framing.canonical));
+      const text3 = spec.framing.print(nativeUnits(transcript, spec.framing.canonical));
       const digest2 = transcript.header.fidelity?.nativeDigest;
-      if (digest2 !== void 0 ? digest2 === nativeDigest(text2) : sameRecords(toAtxf(text2, { integrity: false }), transcript))
-        return text2;
+      if (digest2 !== void 0 ? digest2 === nativeDigest(text3) : sameRecords(toAtxf(text3, { integrity: false }), transcript))
+        return text3;
     }
     const encoded = spec.encode(transcript, { sessionId: options.sessionId });
     const values = carry ? spec.carrier.attach(encoded.map(({ value, source }) => spec.carrier.mark(value, source)), transcript) : encoded.map(({ value }) => value);
@@ -515,8 +515,8 @@ function defineConverter(spec, defaults = {}) {
   });
   return { agent: spec.agent, format: spec.format, toAtxf, fromAtxf, ...stream ? { stream } : {} };
 }
-function nativeDigest(text2) {
-  return `sha256:${sha256(text2)}`;
+function nativeDigest(text3) {
+  return `sha256:${sha256(text3)}`;
 }
 function sameRecords(a, b) {
   if (a.records.length !== b.records.length)
@@ -708,9 +708,9 @@ var CODEX_NOTE = /^\s*<(skill|turn_aborted|subagent_notification|user_shell_comm
 function codexBody(body, agent) {
   if (body.role === "system") return void 0;
   if (body.role !== "user") return body;
-  const text2 = textOf(body.content);
-  if (CODEX_CONTEXT.test(text2)) return void 0;
-  return agent !== "codex" && CODEX_NOTE.test(text2) ? { ...body, display: false } : body;
+  const text3 = textOf(body.content);
+  if (CODEX_CONTEXT.test(text3)) return void 0;
+  return agent !== "codex" && CODEX_NOTE.test(text3) ? { ...body, display: false } : body;
 }
 function asCodexShowed(records, agent) {
   return records.flatMap((r) => {
@@ -723,8 +723,8 @@ function asCodexShowed(records, agent) {
 }
 var isCodexContext = (r) => sourceOf(r) === "codex" && r.type === "message" && !codexBody(r, "codex");
 var isTurn = (r) => r.type === "message" && !isCodexContext(r) || r.type === "branch_summary";
-function parseJsonl(text2) {
-  return text2.split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line));
+function parseJsonl(text3) {
+  return text3.split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line));
 }
 function toJsonl(records) {
   return records.map((r) => JSON.stringify(r)).join("\n") + (records.length ? "\n" : "");
@@ -757,14 +757,14 @@ function isPrompt(r) {
     if (line.isMeta === true || line.isCompactSummary === true || line.toolUseResult !== void 0 || origin && origin !== "human") return false;
   }
   if (Array.isArray(r.content) && r.content.some((b) => b?.type === "tool_result")) return false;
-  const text2 = textOf(r.content);
-  return !NOT_TYPED.test(text2) && !CODEX_NOTE.test(text2);
+  const text3 = textOf(r.content);
+  return !NOT_TYPED.test(text3) && !CODEX_NOTE.test(text3);
 }
 function promptLine(r, max = 100) {
-  const text2 = describe(r, 4e3);
-  const command = /<command-name>\s*([^<]*?)\s*<\/command-name>/.exec(text2);
-  const args = /<command-args>\s*([\s\S]*?)\s*<\/command-args>/.exec(text2)?.[1];
-  return clip(command ? `${command[1]}${args ? ` ${args}` : ""}` : text2, max);
+  const text3 = describe(r, 4e3);
+  const command = /<command-name>\s*([^<]*?)\s*<\/command-name>/.exec(text3);
+  const args = /<command-args>\s*([\s\S]*?)\s*<\/command-args>/.exec(text3)?.[1];
+  return clip(command ? `${command[1]}${args ? ` ${args}` : ""}` : text3, max);
 }
 var RANK = { prompt: 0, agent: 1, user: 2 };
 function printable(s, max) {
@@ -773,19 +773,19 @@ function printable(s, max) {
 var nativeLine = (r) => r.native?.records?.[0];
 function about(records, prior = {}) {
   let { title, recap: recap2 } = prior;
-  const take = (text2, by) => {
-    const t = printable(redactString(text2, /* @__PURE__ */ new Map()), 80);
+  const take = (text3, by) => {
+    const t = printable(redactString(text3, /* @__PURE__ */ new Map()), 80);
     if (t && (!title || RANK[by] >= RANK[title.by])) title = { text: t, by };
   };
   for (const r of records) {
     if (r.type === "metadata" && typeof r.title === "string") take(r.title, nativeLine(r)?.type === "custom-title" ? "user" : "agent");
     else if (r.type === "custom" && r.name === "system:away_summary") {
       const content2 = nativeLine(r)?.content;
-      const text2 = typeof content2 === "string" ? printable(redactString(content2, /* @__PURE__ */ new Map()), 400) : "";
-      if (text2) recap2 = { text: text2, at: String(r.time ?? "") };
+      const text3 = typeof content2 === "string" ? printable(redactString(content2, /* @__PURE__ */ new Map()), 400) : "";
+      if (text3) recap2 = { text: text3, at: String(r.time ?? "") };
     } else if (!title && r.type === "message" && r.role === "user" && r.display !== false && isTurn(r)) {
-      const text2 = textOf(r.content).trim();
-      if (text2 && !text2.startsWith("<") && !text2.startsWith("[")) take(text2.split("\n")[0], "prompt");
+      const text3 = textOf(r.content).trim();
+      if (text3 && !text3.startsWith("<") && !text3.startsWith("[")) take(text3.split("\n")[0], "prompt");
     }
   }
   return { ...title ? { title } : {}, ...recap2 ? { recap: recap2 } : {} };
@@ -891,11 +891,11 @@ var stepOf = (r) => {
   const n = nativeLine(r)?.step_index;
   return typeof n === "number" ? n : void 0;
 };
-function agyRecords(text2, base, session) {
+function agyRecords(text3, base, session) {
   const tag = session.slice(0, 8);
   const out = [];
   let calls = [];
-  jsonl.parse(text2).forEach((unit, i) => {
+  jsonl.parse(text3).forEach((unit, i) => {
     const step = isObject2(unit.value) ? unit.value : {};
     const n = count(step.step_index);
     const id = n === void 0 ? `agy-line-${base + i + 1}@${tag}` : `agy-${n}@${tag}`;
@@ -997,7 +997,7 @@ function copyConversation(source, target, step) {
 
 // src/hooks.ts
 import { spawn } from "node:child_process";
-import { appendFileSync as appendFileSync2, existsSync as existsSync12, mkdirSync as mkdirSync6, statSync as statSync4, writeFileSync as writeFileSync7 } from "node:fs";
+import { appendFileSync as appendFileSync2, existsSync as existsSync13, mkdirSync as mkdirSync6, statSync as statSync4, writeFileSync as writeFileSync7 } from "node:fs";
 import { dirname as dirname4, join as join10 } from "node:path";
 
 // src/repo.ts
@@ -1132,15 +1132,15 @@ function cwdOf(path2) {
   try {
     fd = openSync(path2, "r");
     const block = Buffer.alloc(1 << 16);
-    let text2 = "";
+    let text3 = "";
     for (let at = 0; at < 1 << 23; ) {
       const n = readSync(fd, block, 0, block.length, at);
       if (n === 0) return void 0;
       at += n;
-      text2 += block.subarray(0, n).toString("latin1");
-      const m = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(text2);
+      text3 += block.subarray(0, n).toString("latin1");
+      const m = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(text3);
       if (m) return JSON.parse(Buffer.from(`"${m[1]}"`, "latin1").toString("utf8"));
-      text2 = text2.slice(-4096);
+      text3 = text3.slice(-4096);
     }
     return void 0;
   } catch {
@@ -1278,9 +1278,9 @@ function readAgents(repo, session) {
   }
   return out;
 }
-function appendRecords(repo, session, records, agents = /* @__PURE__ */ new Map()) {
-  const lines = [...records, ...[...agents].flatMap(([id, rs]) => rs.map((r) => withBraid(r, { agent: id })))];
-  if (lines.length === 0) return;
+function appendRecords(repo, session, records, agents2 = /* @__PURE__ */ new Map()) {
+  const lines2 = [...records, ...[...agents2].flatMap(([id, rs]) => rs.map((r) => withBraid(r, { agent: id })))];
+  if (lines2.length === 0) return;
   ensureStore(repo);
   const gz = recordsFile(repo, session);
   const plain2 = plainFile(repo, session);
@@ -1290,7 +1290,7 @@ function appendRecords(repo, session, records, agents = /* @__PURE__ */ new Map(
     else writeFileSync3(gz, gzipSync(before));
     rmSync2(plain2);
   }
-  appendFileSync(gz, gzipSync(toJsonl(lines)));
+  appendFileSync(gz, gzipSync(toJsonl(lines2)));
 }
 
 // src/state.ts
@@ -1837,11 +1837,11 @@ function responseItem(item, tree) {
     }
     case "reasoning": {
       const summary = Array.isArray(item.summary) ? item.summary.flatMap((s) => isObject(s) && typeof s.text === "string" ? [s.text] : []) : [];
-      const text2 = Array.isArray(item.content) ? item.content.flatMap((c) => isObject(c) && typeof c.text === "string" ? [c.text] : []).join("\n") : void 0;
+      const text3 = Array.isArray(item.content) ? item.content.flatMap((c) => isObject(c) && typeof c.text === "string" ? [c.text] : []).join("\n") : void 0;
       const replay2 = typeof item.encrypted_content === "string" ? [{ provider: "openai", api: "responses", kind: "encrypted_content", data: item.encrypted_content }] : void 0;
       return {
         role: "assistant",
-        content: [compact({ type: "reasoning", text: text2, summary: summary.length || text2 === void 0 && !replay2 ? summary : void 0, replay: replay2 })]
+        content: [compact({ type: "reasoning", text: text3, summary: summary.length || text3 === void 0 && !replay2 ? summary : void 0, replay: replay2 })]
       };
     }
     case "function_call":
@@ -1970,7 +1970,7 @@ function encode2(transcript) {
             const encrypted = block.replay?.find((r) => r.provider === "openai" && r.kind === "encrypted_content")?.data;
             line("response_item", compact({
               type: "reasoning",
-              summary: (block.summary ?? []).map((text2) => ({ type: "summary_text", text: text2 })),
+              summary: (block.summary ?? []).map((text3) => ({ type: "summary_text", text: text3 })),
               content: block.text !== void 0 ? [{ type: "reasoning_text", text: block.text }] : void 0,
               encrypted_content: typeof encrypted === "string" ? encrypted : null
             }), source);
@@ -2100,12 +2100,12 @@ function units(buf, from, to) {
   return filled ? n + 1 : n;
 }
 var codexLine = (id) => Number(/^codex-(\d+)@/.exec(id)?.[1] ?? Number.NaN);
-function firstAfter(records, lines) {
+function firstAfter(records, lines2) {
   let seen = 0;
   for (let i = 0; i < records.length; i++) {
     const native = records[i].native;
     const own = native && !native.of ? native.records?.length ?? 0 : 0;
-    if (own > 0 && seen >= lines) return i;
+    if (own > 0 && seen >= lines2) return i;
     seen += own;
   }
   return records.length;
@@ -2162,11 +2162,11 @@ function readWindow(path2, cursor, session, limits = {}, format = "claude-code")
     let header2;
     const base = cursor.lines - newlines(buf, 0, cursor.offset - start);
     const before = units(buf, 0, cursor.offset - start);
-    const text2 = buf.toString("utf8", 0, used);
+    const text3 = buf.toString("utf8", 0, used);
     let records;
     let fresh;
     if (format === "codex") {
-      const t = codex.toAtxf(text2, { integrity: false });
+      const t = codex.toAtxf(text3, { integrity: false });
       records = renumber(t.records, base, session, format);
       const meta = t.header.native;
       if (start === 0 && meta?.records?.length) {
@@ -2179,11 +2179,11 @@ function readWindow(path2, cursor, session, limits = {}, format = "claude-code")
       fresh = at < 0 ? records.length : at;
       header2 = t.header;
     } else if (format === "antigravity") {
-      records = agyRecords(text2, base, session);
+      records = agyRecords(text3, base, session);
       fresh = firstAfter(records, before);
       header2 = { time: records[0]?.time };
     } else {
-      const t = claudeCode.toAtxf(text2, { integrity: false });
+      const t = claudeCode.toAtxf(text3, { integrity: false });
       records = nativeIds(renumber(t.records, base, session));
       fresh = firstAfter(records, before);
       header2 = t.header;
@@ -2222,19 +2222,19 @@ function turnsOf(records, before = 0) {
   }
   return out;
 }
-function turnOf(repo, session, n) {
+function turnAt(repo, session, n) {
   const state = loadState(repo, session);
   const before = state?.turnsBefore ?? 0;
-  if (state?.forkedFrom && n <= before) return turnOf(repoFor(state.forkedFrom.session, repo.top), state.forkedFrom.session, n);
+  if (state?.forkedFrom && n <= before) return turnAt(repoFor(state.forkedFrom.session, repo.top), state.forkedFrom.session, n);
   const turn = turnsOf(readRecords(repo, session), before).find((t) => t.n === n && t.start);
   return turn && { repo, session, turn };
 }
 function findTurn(repo, found, n) {
-  const t = turnOf(repo, found.session, n);
+  const t = turnAt(repo, found.session, n);
   return t && lastTurn(t.turn.records) ? { repo: t.repo, found: { session: t.session }, n, until: t.turn.records.at(-1).id } : void 0;
 }
 function leftOut(repo, from, records) {
-  const source = turnOf(repoFor(from.session, repo.top), from.session, from.turn);
+  const source = turnAt(repoFor(from.session, repo.top), from.session, from.turn);
   const index = new Map(records.map((r, i) => [r.id, i]));
   const at = (source?.turn.records ?? []).reduce((max, r) => Math.max(max, index.get(r.id) ?? index.get(uuidFor(r.id)) ?? -1), -1);
   return at < 0 ? 0 : Math.max(0, from.turn - records.slice(0, at + 1).filter(startsTurn).length);
@@ -2274,7 +2274,7 @@ function turnDetail(records) {
 }
 
 // src/version.ts
-var VERSION = "0.5.1";
+var VERSION = "0.6.0";
 
 // src/save.ts
 function actorId(repo) {
@@ -2337,13 +2337,13 @@ function save(repo, session, transcript, opts = {}) {
     const unseen = rewritten ? unsavedOf(readRecords(repo, session)) : void 0;
     let added = 0;
     const fresh = (w) => unseen ? w.records.slice(w.fresh).filter(unseen) : w.records.slice(w.fresh);
-    const agents = format === "claude-code" ? collectAgents(repo, state, path2) : /* @__PURE__ */ new Map();
+    const agents2 = format === "claude-code" ? collectAgents(repo, state, path2) : /* @__PURE__ */ new Map();
     const read = () => readWindow(path2, cursor, session, {}, format);
     let window = read();
     for (; ; ) {
       const records = window ? fresh(window) : [];
       const final = !window?.more;
-      if (records.length > 0 || final && agents.size > 0) added += writeChunk(repo, state, records, window?.header, final ? agents : /* @__PURE__ */ new Map());
+      if (records.length > 0 || final && agents2.size > 0) added += writeChunk(repo, state, records, window?.header, final ? agents2 : /* @__PURE__ */ new Map());
       if (window) cursor = window.cursor;
       state.cursor = cursor;
       if (final) break;
@@ -2361,7 +2361,7 @@ function save(repo, session, transcript, opts = {}) {
     return { added, state };
   });
 }
-function writeChunk(repo, state, fresh, nativeHeader, agents) {
+function writeChunk(repo, state, fresh, nativeHeader, agents2) {
   const session = state.session;
   const first = state.chunks === 0;
   for (const r of fresh) {
@@ -2378,7 +2378,7 @@ function writeChunk(repo, state, fresh, nativeHeader, agents) {
   for (const r of fresh) out.push(withBraid({ ...r }, { actor, session }));
   const lastNative = fresh.at(-1)?.id ?? state.last ?? state.head ?? null;
   const agentRecords = /* @__PURE__ */ new Map();
-  for (const [id, a] of agents) {
+  for (const [id, a] of agents2) {
     agentRecords.set(id, a.records.map((r) => withBraid(r, { actor, session, agent: id })));
     if (!a.link) continue;
     const spawnedBy = toolCallRecord(repo, state, out, a.link.toolUseId) ?? lastNative;
@@ -2445,8 +2445,11 @@ function toolCallRecord(repo, state, out, id) {
   return (out.find(holds) ?? readRecords(repo, state.session).findLast(holds))?.id;
 }
 function seed(repo, state, records) {
-  writeChunk(repo, state, records, { time: records[0]?.time }, /* @__PURE__ */ new Map());
+  writeRecords(repo, state, records, { time: records[0]?.time });
   state.cursor = START;
+}
+function writeRecords(repo, state, records, header2) {
+  return writeChunk(repo, state, records, header2, /* @__PURE__ */ new Map());
 }
 function register(repo, session, transcript, agent, cwd) {
   ensureStore(repo);
@@ -2595,12 +2598,12 @@ function forkText(fork, session, cwd, pairs = []) {
   const header2 = { type: "transcript", atxf: "0.1", id: session, time: path2[0]?.time ?? (/* @__PURE__ */ new Date()).toISOString(), source: { agent: "braid", sessionId: session }, workspace: { cwd } };
   const encoded = claudeCode.fromAtxf({ header: header2, records: linear(asResponses(forModel(rewrite(asCodexShowed(path2, "claude-code"), pairs), "anthropic"))) }, { carry: false, sessionId: session }).split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const byUuid = new Map(encoded.map((l) => [l.uuid, l]));
-  const lines = [];
+  const lines2 = [];
   const lineOf = /* @__PURE__ */ new Map();
   for (const r of records) {
     const own = ownLine(r);
     const of = readWith(r);
-    if (own) lines.push({ r, line: rewrite(own, pairs) });
+    if (own) lines2.push({ r, line: rewrite(own, pairs) });
     else if (of && lineOf.has(of)) {
       lineOf.set(r.id, lineOf.get(of));
       continue;
@@ -2611,11 +2614,11 @@ function forkText(fork, session, cwd, pairs = []) {
         if (parent) lineOf.set(r.id, parent);
         continue;
       }
-      lines.push({ r, line });
+      lines2.push({ r, line });
       let last = r.id;
       for (let n = 2; byUuid.has(uuidFor(`${r.id}#${n}`)); n++) {
         const id = `${r.id}#${n}`;
-        lines.push({ r: { ...r, id, parentId: last }, line: byUuid.get(uuidFor(id)) });
+        lines2.push({ r: { ...r, id, parentId: last }, line: byUuid.get(uuidFor(id)) });
         lineOf.set(id, uuidFor(id));
         last = id;
       }
@@ -2624,10 +2627,10 @@ function forkText(fork, session, cwd, pairs = []) {
     }
     lineOf.set(r.id, uuidFor(r.id));
   }
-  const renamed = new Map(lines.flatMap(({ r, line }) => typeof line.uuid === "string" ? [[line.uuid, uuidFor(r.id)]] : []));
+  const renamed = new Map(lines2.flatMap(({ r, line }) => typeof line.uuid === "string" ? [[line.uuid, uuidFor(r.id)]] : []));
   const rename = (v) => typeof v === "string" ? renamed.get(v) ?? v : Array.isArray(v) ? v.map(rename) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, rename(x)])) : v;
   let previous2 = null;
-  const out = lines.map(({ r, line }) => {
+  const out = lines2.map(({ r, line }) => {
     const next = { ...Object.fromEntries(Object.entries(line).map(([k, v]) => [k, k === "message" ? v : rename(v)])), sessionId: session };
     if ("uuid" in next) {
       const kept = typeof line.parentUuid === "string" && !renamed.has(line.parentUuid) ? line.parentUuid : previous2;
@@ -2668,7 +2671,7 @@ function replay(repo, found, to, opts = {}) {
   const before = opts.fresh || opts.prompted && continued ? void 0 : to.existing(derived, cwd);
   if (before) return { session: derived, file: before, cwd, records: 0, existing: true };
   const session = opts.fresh || continued ? randomUUID() : derived;
-  const { file: file2, lines, records } = to.write(fork, all, cwd, pairs, session);
+  const { file: file2, lines: lines2, records } = to.write(fork, all, cwd, pairs, session);
   const state = loadState(target, session) ?? newState(session, file2, to.agent);
   if (records && state.chunks === 0) seed(target, state, records);
   const upTo = own.findIndex((r) => r.id === head);
@@ -2680,7 +2683,7 @@ function replay(repo, found, to, opts = {}) {
   Object.assign(state, about(head === lastTurn(read) ? read : own.slice(0, upTo + 1), state));
   saveState(target, state);
   recordSession(session, { project: target.top });
-  return { session, file: file2, cwd, records: lines };
+  return { session, file: file2, cwd, records: lines2 };
 }
 function replayedIds(records) {
   const map = /* @__PURE__ */ new Map();
@@ -2740,9 +2743,9 @@ function codexHooks(bin, undo) {
     add("Stop", "stop", 30);
     add("SessionEnd", "session-end", 3);
   }
-  const text2 = JSON.stringify({ ...config2, hooks }, null, 2) + "\n";
-  if (existsSync9(file2) && readFileSync5(file2, "utf8") === text2) return [];
-  writeFileSync5(file2, text2);
+  const text3 = JSON.stringify({ ...config2, hooks }, null, 2) + "\n";
+  if (existsSync9(file2) && readFileSync5(file2, "utf8") === text3) return [];
+  writeFileSync5(file2, text3);
   return undo ? [`took braid's hooks out of ${file2}`] : [`added braid's hooks to ${file2}, so braid saves Codex sessions too: open /hooks in Codex once to trust them`];
 }
 function agyHooks(bin, undo) {
@@ -2759,10 +2762,10 @@ function agyHooks(bin, undo) {
   if (undo && had === void 0) return [];
   const hook = (name, timeout) => ({ type: "command", command: `${shellWord(bin)} hook ${name} --agent antigravity`, timeout });
   const braid = { SessionStart: [hook("session-start", 15)], PostToolUse: [{ matcher: "*", hooks: [hook("post-tool-use", 10)] }], Stop: [hook("stop", 30)] };
-  const text2 = JSON.stringify(undo ? others : { ...others, braid }, null, 2) + "\n";
-  if (existsSync9(file2) && readFileSync5(file2, "utf8") === text2) return [];
+  const text3 = JSON.stringify(undo ? others : { ...others, braid }, null, 2) + "\n";
+  if (existsSync9(file2) && readFileSync5(file2, "utf8") === text3) return [];
   mkdirSync4(dirname2(file2), { recursive: true });
-  writeFileSync5(file2, text2);
+  writeFileSync5(file2, text3);
   return undo ? [`took braid's hooks out of ${file2}`] : [`added braid's hooks to ${file2}, so braid saves Antigravity CLI sessions too; agy lists them under /hooks`];
 }
 function removeOldGitHooks(cwd) {
@@ -2822,14 +2825,160 @@ function init(cwd) {
   return notes;
 }
 
+// src/brain.ts
+import { randomUUID as randomUUID2 } from "node:crypto";
+import { readFileSync as readFileSync6 } from "node:fs";
+
+// src/load.ts
+import { existsSync as existsSync10, readdirSync as readdirSync3 } from "node:fs";
+function allSessions(repo) {
+  if (!existsSync10(repo.sessions)) return [];
+  return readdirSync3(repo.sessions).filter((f) => f.endsWith(".json")).flatMap((f) => {
+    const state = loadState(repo, f.slice(0, -".json".length));
+    return state ? [{ session: state.session }] : [];
+  });
+}
+function resolve2(repo, target) {
+  const sessions = allSessions(repo);
+  const byId = sessions.filter((s) => s.session.startsWith(target));
+  if (byId.length > 0 || /^[0-9a-f-]{8,}$/.test(target)) return byId;
+  return sessions.filter((s) => {
+    const title = loadState(repo, s.session)?.title;
+    return title?.by === "user" && title.text === target;
+  });
+}
+
+// src/brain.ts
+function agents(repo) {
+  return allSessions(repo).flatMap(({ session }) => {
+    const state = loadState(repo, session);
+    return state?.brain && state.chunks > 0 ? [{ session, state }] : [];
+  });
+}
+function prefixOf(repo, session) {
+  const state = loadState(repo, session);
+  return state?.brain && state.title ? state.title.text : session.slice(0, 8);
+}
+function checkName(name) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name) || /^[0-9a-f-]+$/.test(name))
+    throw new Error(`${name} cannot name an agent: use letters, digits, - and _, with a letter after f (as in accountant), so it reads as no session id`);
+}
+function readSpec(path2) {
+  const spec = JSON.parse(readFileSync6(path2, "utf8"));
+  const ok = (t) => {
+    const x = t;
+    return !!x && (typeof x.copy === "string" || typeof x.user === "string" && typeof x.assistant === "string");
+  };
+  if (!Array.isArray(spec?.turns) || spec.turns.length === 0 || !spec.turns.every(ok))
+    throw new Error(`${path2}: turns must list the agent's turns, each {"user": "...", "assistant": "..."} or {"copy": "<session>.<n>"}`);
+  return spec;
+}
+function copied(records) {
+  return records.flatMap((r) => {
+    if (r.type !== "message" || r.display === false || isCodexContext(r)) return [];
+    const { native: _native, ext: _ext, ...rest } = r;
+    const content2 = Array.isArray(r.content) ? r.content.filter((b) => b?.type !== "reasoning") : r.content;
+    if (Array.isArray(content2) && content2.length === 0) return [];
+    return [{ ...rest, content: content2 }];
+  });
+}
+function create(repo, name, path2, where2) {
+  checkName(name);
+  const spec = readSpec(path2);
+  const found = resolve2(repo, name);
+  if (found.length > 1) throw new Error(`${name} names ${found.length} sessions; braid sessions lists them`);
+  const prior = found[0] ? loadState(repo, found[0].session) : void 0;
+  if (found[0] && !prior?.brain) throw new Error(`${name} names a session that is no agent; give the agent another name`);
+  const session = found[0]?.session ?? randomUUID2();
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const sources = new Set(prior?.brain?.sources ?? []);
+  for (const s of spec.sources ?? []) sources.add(s);
+  const records = [];
+  const say = (role, text3) => records.push({ type: "message", id: randomUUID2(), time: now, role, content: role === "user" ? text3 : [{ type: "text", text: text3 }] });
+  for (const t of spec.turns) {
+    if ("copy" in t) {
+      const m = TURN.exec(t.copy);
+      if (!m) throw new Error(`${t.copy}: name a turn to copy as <session>.<n>; braid log lists a session's turns`);
+      const at = where2(m[1]);
+      const turn = turnAt(at.repo, at.session, Number(m[2]));
+      if (!turn) throw new Error(`${t.copy}: no such turn; braid log lists a session's turns`);
+      for (const r of copied(turn.turn.records)) records.push({ ...r, id: randomUUID2() });
+      sources.add(`${prefixOf(turn.repo, turn.session)}.${turn.turn.n}`);
+    } else {
+      say("user", t.user);
+      say("assistant", t.assistant);
+    }
+  }
+  return withLock(repo, `save-${session}`, () => {
+    const state = loadState(repo, session) ?? { ...newState(session), turn: 0 };
+    let parent = state.head ?? null;
+    const linked = records.map((r) => {
+      const out = { ...r, parentId: parent };
+      parent = r.id;
+      return out;
+    });
+    state.title = { text: name, by: "user" };
+    state.brain = {
+      ...spec.about ?? prior?.brain?.about ? { about: spec.about ?? prior?.brain?.about } : {},
+      ...spec.kickoff ?? prior?.brain?.kickoff ? { kickoff: spec.kickoff ?? prior?.brain?.kickoff } : {},
+      sources: [...sources],
+      at: now
+    };
+    const added = writeRecords(repo, state, linked, { time: now, title: name });
+    saveState(repo, state);
+    recordSession(session, { project: repo.top });
+    return { session, state, added, fresh: !prior, before: prior?.turn ?? 0 };
+  });
+}
+var text2 = (c) => typeof c === "string" ? c : Array.isArray(c) ? c.map((b) => typeof b === "string" ? b : b?.type === "text" && typeof b.text === "string" ? b.text : "").filter(Boolean).join("\n") : "";
+var clip2 = (s, max) => {
+  const flat = s.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}\u2026` : flat;
+};
+function lines(r) {
+  if (r.type === "compaction") return [`summary: ${String(r.summary ?? "")}`];
+  if (r.type !== "message" || !isTurn(r) || r.display === false) return [];
+  if (r.role === "tool") return [`\u2190 ${clip2(text2(r.content), 400)}`];
+  const out = [];
+  const said2 = text2(r.content).trim();
+  if (said2) out.push(`${r.role}: ${said2}`);
+  for (const b of Array.isArray(r.content) ? r.content : [])
+    if (b?.type === "tool_call") out.push(`\u2192 ${String(b.name)} ${clip2(JSON.stringify(b.arguments ?? {}), 300)}`);
+  return out;
+}
+function exportText(repo, session, after = 0) {
+  const state = loadState(repo, session);
+  const prefix = prefixOf(repo, session);
+  const records = readRecords(repo, session);
+  const day = (iso) => typeof iso === "string" ? iso.slice(0, 16).replace("T", " ") : "";
+  const head = `# ${prefix}${state?.title && !state.brain ? ` \xB7 ${state.title.text}` : ""} \xB7 ${state?.brain ? "agent" : state?.harness ?? "session"} \xB7 ${day(records[0]?.time)}`;
+  const out = [head];
+  for (const t of turnsOf(records, state?.turnsBefore)) {
+    if (t.n <= after) continue;
+    const body = t.records.flatMap(lines);
+    if (!body.length) continue;
+    out.push("", `## ${prefix}.${t.n}${t.start ? ` \xB7 ${day(t.start.time)}` : ", before its first prompt"}`, ...body);
+  }
+  return redactString(`${out.join("\n")}
+`, /* @__PURE__ */ new Map());
+}
+function conversations(repo) {
+  return allSessions(repo).flatMap(({ session }) => {
+    const state = loadState(repo, session);
+    if (!state || state.chunks === 0 || state.brain) return [];
+    const first = readRecords(repo, session)[0]?.time;
+    return [{ session, first: typeof first === "string" ? first : "" }];
+  }).sort((a, b) => a.first.localeCompare(b.first)).map((s) => s.session);
+}
+
 // src/verify.ts
-import { existsSync as existsSync11, readdirSync as readdirSync4, readFileSync as readFileSync6 } from "node:fs";
+import { existsSync as existsSync12, readdirSync as readdirSync5, readFileSync as readFileSync7 } from "node:fs";
 import { join as join9 } from "node:path";
 
 // src/harness.ts
-import { existsSync as existsSync10, mkdirSync as mkdirSync5, readdirSync as readdirSync3, writeFileSync as writeFileSync6 } from "node:fs";
+import { existsSync as existsSync11, mkdirSync as mkdirSync5, readdirSync as readdirSync4, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
-import { dirname as dirname3, join as join8, resolve as resolve2 } from "node:path";
+import { dirname as dirname3, join as join8, resolve as resolve3 } from "node:path";
 function asClaudeCodeShowed(records) {
   return records.map((r) => {
     const line = ownLine(r);
@@ -2889,7 +3038,7 @@ var asText = (r) => r.role === "tool" && r.isError ? { ...r, isError: void 0 } :
 var claudeHome = () => process.env.CLAUDE_CONFIG_DIR || join8(homedir6(), ".claude");
 var claudeFile = (session, cwd) => join8(claudeHome(), "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"), `${session}.jsonl`);
 var codexHome2 = () => process.env.CODEX_HOME || join8(homedir6(), ".codex");
-var envFor = (name, fallback) => (dir) => dir && resolve2(dir) !== resolve2(homedir6(), fallback) ? `${name}=${shellWord(dir)} ` : "";
+var envFor = (name, fallback) => (dir) => dir && resolve3(dir) !== resolve3(homedir6(), fallback) ? `${name}=${shellWord(dir)} ` : "";
 var claudeEnv = () => envFor("CLAUDE_CONFIG_DIR", ".claude")(process.env.CLAUDE_CONFIG_DIR);
 var codexEnv = () => envFor("CODEX_HOME", ".codex")(process.env.CODEX_HOME);
 var pad = (n) => String(n).padStart(2, "0");
@@ -2898,18 +3047,18 @@ var CLAUDE_CODE = {
   title: "Claude Code",
   provider: "anthropic",
   write(fork, _all, cwd, pairs, session) {
-    const text2 = forkText(fork, session, cwd, pairs);
+    const text3 = forkText(fork, session, cwd, pairs);
     const file2 = claudeFile(session, cwd);
     mkdirSync5(dirname3(file2), { recursive: true });
-    writeFileSync6(file2, text2);
-    return { session, file: file2, lines: text2.split("\n").filter(Boolean).length };
+    writeFileSync6(file2, text3);
+    return { session, file: file2, lines: text3.split("\n").filter(Boolean).length };
   },
-  existing: (session, cwd) => existsSync10(claudeFile(session, cwd)) ? claudeFile(session, cwd) : void 0,
+  existing: (session, cwd) => existsSync11(claudeFile(session, cwd)) ? claudeFile(session, cwd) : void 0,
   resume: (dir, session) => `cd ${shellWord(dir)} && ${claudeEnv()}claude --resume ${session}`
 };
-function outputsAnswerCalls(text2) {
+function outputsAnswerCalls(text3) {
   const custom = /* @__PURE__ */ new Set();
-  return text2.split("\n").map((l) => {
+  return text3.split("\n").map((l) => {
     if (!l) return l;
     const line = JSON.parse(l);
     const p = line.payload;
@@ -2941,9 +3090,9 @@ function codexText(fork, all, cwd, pairs, session, now) {
   let run2 = [];
   const flush = () => {
     if (!run2.length) return;
-    const [first, ...lines] = converted(run2, cwd, pairs, session, now);
+    const [first, ...lines2] = converted(run2, cwd, pairs, session, now);
     made ??= first;
-    out.push(...lines);
+    out.push(...lines2);
     run2 = [];
   };
   for (const r of sequence) {
@@ -2967,18 +3116,18 @@ var CODEX = {
   provider: "openai",
   write(fork, all, cwd, pairs, session) {
     const now = /* @__PURE__ */ new Date();
-    const text2 = codexText(fork, all, cwd, pairs, session, now);
+    const text3 = codexText(fork, all, cwd, pairs, session, now);
     const dir = join8(codexHome2(), "sessions", String(now.getFullYear()), pad(now.getMonth() + 1), pad(now.getDate()));
     mkdirSync5(dir, { recursive: true });
     const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
     const file2 = join8(dir, `rollout-${stamp}-${session}.jsonl`);
-    writeFileSync6(file2, text2);
-    return { session, file: file2, lines: text2.split("\n").filter(Boolean).length };
+    writeFileSync6(file2, text3);
+    return { session, file: file2, lines: text3.split("\n").filter(Boolean).length };
   },
   existing(session) {
     const root = join8(codexHome2(), "sessions");
-    if (!existsSync10(root)) return void 0;
-    const name = readdirSync3(root, { recursive: true }).map(String).find((f) => f.endsWith(`-${session}.jsonl`));
+    if (!existsSync11(root)) return void 0;
+    const name = readdirSync4(root, { recursive: true }).map(String).find((f) => f.endsWith(`-${session}.jsonl`));
     return name ? join8(root, name) : void 0;
   },
   resume: (dir, session) => `cd ${shellWord(dir)} && ${codexEnv()}codex resume ${session}`
@@ -2996,12 +3145,12 @@ var ANTIGRAVITY = {
       throw new Error(
         `a fork into Antigravity CLI must be a conversation agy wrote${foreign ? `, and this one holds records of ${sourceOf(foreign) ?? "braid"}` : ""}: agy resumes from a store of its own, protobuf steps in SQLite that Google does not document, which braid can copy but not yet write. Forking other agents' sessions into agy is planned.`
       );
-    const lines = copyConversation([...from][0], session, step);
+    const lines2 = copyConversation([...from][0], session, step);
     const named2 = (r) => `${r.id.slice(0, r.id.lastIndexOf("@"))}@${session.slice(0, 8)}`;
     const records = fork.path.map((r, i) => ({ ...r, id: named2(r), parentId: i ? named2(fork.path[i - 1]) : null }));
-    return { session, file: agyTranscript(session), lines, records };
+    return { session, file: agyTranscript(session), lines: lines2, records };
   },
-  existing: (session) => existsSync10(agyDb(session)) ? agyTranscript(session) : void 0,
+  existing: (session) => existsSync11(agyDb(session)) ? agyTranscript(session) : void 0,
   resume: (dir, session) => `cd ${shellWord(dir)} && agy --conversation ${session}`,
   promptFlag: "-i"
 };
@@ -3046,7 +3195,7 @@ function compare(what, transcript, stored, elsewhere, problems) {
     return by;
   };
   const saved = copies(stored);
-  const lines = copies(transcript);
+  const lines2 = copies(transcript);
   const nth = (rs) => {
     const seen = /* @__PURE__ */ new Map();
     return rs.map((r) => {
@@ -3055,7 +3204,7 @@ function compare(what, transcript, stored, elsewhere, problems) {
       return n;
     });
   };
-  const twice = [...saved].reduce((sum, [id, at]) => sum + Math.max(0, at.length - Math.max(1, lines.get(id)?.length ?? 0)), 0);
+  const twice = [...saved].reduce((sum, [id, at]) => sum + Math.max(0, at.length - Math.max(1, lines2.get(id)?.length ?? 0)), 0);
   if (twice) problems.push(`${what}: ${twice} records are saved twice`);
   const tn = nth(transcript);
   const savedCopy = (r, i) => {
@@ -3067,13 +3216,13 @@ function compare(what, transcript, stored, elsewhere, problems) {
   if (missing.length) problems.push(`${what}: ${missing.length} records of the transcript are not saved, from: ${which(missing[0])}`);
   if (changed.length) problems.push(`${what}: ${changed.length} saved records differ from the transcript, from: ${which(changed[0])}`);
   const sn = nth(stored);
-  const order = stored.map((r, k) => lines.get(r.id)?.[sn[k]]).filter((i) => i !== void 0);
+  const order = stored.map((r, k) => lines2.get(r.id)?.[sn[k]]).filter((i) => i !== void 0);
   const swaps = order.filter((i, k) => k > 0 && i < order[k - 1]).length;
   if (swaps) problems.push(`${what}: ${swaps} saved records are out of the transcript's order`);
   return transcript.length - missing.length;
 }
 function readLines(path2, until) {
-  const buf = readFileSync6(path2);
+  const buf = readFileSync7(path2);
   return buf.toString("utf8", 0, Math.min(buf.length, until ?? buf.length)).split("\n").flatMap((l) => {
     try {
       const v = JSON.parse(l);
@@ -3087,10 +3236,10 @@ var blocksOf = (l) => {
   const c = l.message?.content;
   return Array.isArray(c) ? c : [];
 };
-function resumeLines(lines, head, stored, session) {
+function resumeLines(lines2, head, stored, session) {
   const byUuid = /* @__PURE__ */ new Map();
-  for (const l of lines) if (typeof l.uuid === "string" && !byUuid.has(l.uuid)) byUuid.set(l.uuid, l);
-  const leaf = byUuid.get(head) ?? lines.find((l) => typeof l.uuid === "string" && head.startsWith(`${l.uuid}:`));
+  for (const l of lines2) if (typeof l.uuid === "string" && !byUuid.has(l.uuid)) byUuid.set(l.uuid, l);
+  const leaf = byUuid.get(head) ?? lines2.find((l) => typeof l.uuid === "string" && head.startsWith(`${l.uuid}:`));
   const chain = [];
   const seen = /* @__PURE__ */ new Set();
   for (let l = leaf; l && !seen.has(l.uuid); l = typeof l.parentUuid === "string" ? byUuid.get(l.parentUuid) : void 0) {
@@ -3103,7 +3252,7 @@ function resumeLines(lines, head, stored, session) {
   const response = (l) => l?.type === "assistant" ? l.message?.id : void 0;
   const holder = /* @__PURE__ */ new Map();
   const responses = /* @__PURE__ */ new Map();
-  for (const l of lines) {
+  for (const l of lines2) {
     if (l.isSidechain) continue;
     for (const id of results(l)) if (!holder.has(id)) holder.set(id, l);
     if (typeof response(l) === "string" && !seen.has(l.uuid)) responses.set(response(l), [...responses.get(response(l)) ?? [], l]);
@@ -3112,7 +3261,7 @@ function resumeLines(lines, head, stored, session) {
   const taken = new Set(chain);
   let waiting = [];
   const children = /* @__PURE__ */ new Map();
-  for (const l of lines) if (typeof l.parentUuid === "string") children.set(l.parentUuid, [...children.get(l.parentUuid) ?? [], l]);
+  for (const l of lines2) if (typeof l.parentUuid === "string") children.set(l.parentUuid, [...children.get(l.parentUuid) ?? [], l]);
   const bring = (l) => {
     taken.add(l);
     waiting.push(l);
@@ -3125,7 +3274,7 @@ function resumeLines(lines, head, stored, session) {
       if (r && linked(r)) bring(r);
     }
   };
-  const order = new Map(lines.map((l, i) => [l, i]));
+  const order = new Map(lines2.map((l, i) => [l, i]));
   chain.forEach((l, i) => {
     if (l.type !== "assistant") {
       path2.push(...[...waiting, l].sort((a, b) => order.get(a) - order.get(b)));
@@ -3147,20 +3296,20 @@ function resumeLines(lines, head, stored, session) {
   const tag = `@${session.slice(0, 8)}`;
   const mine = (l, i) => typeof l.uuid === "string" ? ids.has(l.uuid) : ids.has(`claude-line-${i + 1}${tag}`);
   const context = new Set(path2);
-  const from = chain[0]?.subtype === "compact_boundary" ? lines.indexOf(chain[0]) : 0;
-  const last = lines.findLastIndex((l, i) => mine(l, i));
-  return lines.filter((l, i) => {
+  const from = chain[0]?.subtype === "compact_boundary" ? lines2.indexOf(chain[0]) : 0;
+  const last = lines2.findLastIndex((l, i) => mine(l, i));
+  return lines2.filter((l, i) => {
     if (i > last) return false;
     if (typeof l.uuid === "string" && kept.has(l.uuid)) return true;
     if (!mine(l, i)) return context.has(l);
     return i >= from && !SOURCE_ONLY.has(String(l.type));
   });
 }
-function canonical(lines) {
-  const at = new Map(lines.flatMap((l, i) => typeof l.uuid === "string" ? [[l.uuid, i]] : []));
+function canonical(lines2) {
+  const at = new Map(lines2.flatMap((l, i) => typeof l.uuid === "string" ? [[l.uuid, i]] : []));
   const parent = (v) => typeof v === "string" && at.has(v) ? `#${at.get(v)}` : "#elsewhere";
   const deep = (v) => typeof v === "string" ? at.has(v) ? `#${at.get(v)}` : v : Array.isArray(v) ? v.map(deep) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : v;
-  return lines.map((l) => {
+  return lines2.map((l) => {
     const out = {};
     for (const [k, v] of Object.entries(l)) {
       if (k === "sessionId" || k === "cwd" || k === "isSidechain") continue;
@@ -3178,9 +3327,9 @@ var argsOf = (a) => {
     return a;
   }
 };
-function codexHistory(lines) {
+function codexHistory(lines2) {
   let items = [];
-  for (const l of lines) {
+  for (const l of lines2) {
     const p = l.payload;
     if (l.type === "response_item" && p) items.push(p);
     if (l.type === "compacted" && p) {
@@ -3190,9 +3339,9 @@ function codexHistory(lines) {
   return items.flatMap((p) => {
     switch (p.type) {
       case "message": {
-        const text2 = itemText(p.content);
-        if (p.role === "developer" || p.role === "system" || p.role === "user" && CODEX_CONTEXT.test(text2)) return [];
-        return [stable({ message: p.role, text: text2.trim() })];
+        const text3 = itemText(p.content);
+        if (p.role === "developer" || p.role === "system" || p.role === "user" && CODEX_CONTEXT.test(text3)) return [];
+        return [stable({ message: p.role, text: text3.trim() })];
       }
       case "reasoning":
         return [stable({ reasoning: p.encrypted_content ?? null })];
@@ -3226,46 +3375,46 @@ function verify(repo, session) {
   const state = loadState(repo, session);
   if (!state || state.chunks === 0) return { session, problems: ["not saved yet"], checked, notes };
   let stored;
-  let agents;
+  let agents2;
   try {
     stored = readRecords(repo, session);
-    agents = readAgents(repo, session);
+    agents2 = readAgents(repo, session);
   } catch (err) {
     return { session, problems: [`file: ${sessionFile(repo, session)} does not read back: ${err instanceof Error ? err.message : String(err)}`], checked, notes };
   }
   const all = new Map(stored.map((r) => [r.id, r]));
   const elsewhere = () => false;
   const format = state.harness;
-  if (state.transcript && existsSync11(state.transcript)) {
+  if (state.transcript && existsSync12(state.transcript)) {
     const { saved, since } = readAll(state.transcript, session, state.cursor?.offset, format);
     const n = compare("saved", saved, stored, elsewhere, problems);
     checked.push(`saved: ${n} records of the transcript`);
     let pending = since.length;
     const dir = join9(state.transcript.replace(/\.jsonl$/, ""), "subagents");
-    for (const file2 of existsSync11(dir) ? readdirSync4(dir).sort() : []) {
+    for (const file2 of existsSync12(dir) ? readdirSync5(dir).sort() : []) {
       const id = /^agent-([A-Za-z0-9_-]+)\.jsonl$/.exec(file2)?.[1];
       if (!id) continue;
       const read = readAll(join9(dir, file2), id, state.agents?.[id]?.cursor.offset ?? 0);
       pending += read.since.length;
-      const mine = agents.get(id);
+      const mine = agents2.get(id);
       if (!read.saved.length) continue;
       if (!mine) problems.push(`saved: subagent ${id.slice(0, 8)} is not saved`);
       else compare(`subagent ${id.slice(0, 8)}`, read.saved, mine, () => false, problems);
     }
-    if (agents.size) checked.push(`saved: ${agents.size} subagents`);
+    if (agents2.size) checked.push(`saved: ${agents2.size} subagents`);
     if (pending) notes.push(`${pending} records written since the last save, which the next save takes in`);
   } else checked.push("saved: the transcript is gone, so only the store is checked");
   const head = lastTurn(stored) ?? stored.at(-1)?.id;
   if (head && format === "codex") {
     const fork = forkRecords(all, stored, head);
-    const lines = codexText(fork, all, "/", [], session, /* @__PURE__ */ new Date()).split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    const forked = codexHistory(lines);
-    if (state.transcript && existsSync11(state.transcript)) {
+    const lines2 = codexText(fork, all, "/", [], session, /* @__PURE__ */ new Date()).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const forked = codexHistory(lines2);
+    if (state.transcript && existsSync12(state.transcript)) {
       const rollout = readLines(state.transcript, state.cursor?.offset);
       const own = rollout.slice(1).map(stable);
-      const tail = lines.slice(-own.length).map(stable);
+      const tail = lines2.slice(-own.length).map(stable);
       const at = own.findIndex((l, i2) => l !== tail[i2]);
-      if (lines.length <= own.length || at >= 0) problems.push(`loads: a fork holds the rollout's lines otherwise, from line ${(at < 0 ? 0 : at) + 2}: ${(own[at] ?? "").slice(0, 120)}`);
+      if (lines2.length <= own.length || at >= 0) problems.push(`loads: a fork holds the rollout's lines otherwise, from line ${(at < 0 ? 0 : at) + 2}: ${(own[at] ?? "").slice(0, 120)}`);
       const resumed = codexHistory(rollout);
       const i = resumed.findIndex((l, n) => l !== forked[n]);
       if (i >= 0 || resumed.length !== forked.length) {
@@ -3275,17 +3424,17 @@ function verify(repo, session) {
     } else checked.push(`loads: ${forked.length} items in a fork`);
   } else if (head && format === "claude-code") {
     const fork = forkRecords(all, stored, head);
-    const text2 = forkText(fork, session, "/");
+    const text3 = forkText(fork, session, "/");
     const onPath = new Set(fork.path.map((r) => r.id));
     const written = fork.records.filter((r) => r.type === "message" && (isNative(r) || onPath.has(r.id)));
     const original = replayedIds(fork.records);
-    const back = new Map(nativeIds(claudeCode.toAtxf(text2, { integrity: false }).records).map((r) => [original.get(r.id) ?? r.id, r]));
+    const back = new Map(nativeIds(claudeCode.toAtxf(text3, { integrity: false }).records).map((r) => [original.get(r.id) ?? r.id, r]));
     const lost = written.filter((r) => !back.has(r.id) || said(back.get(r.id)) !== said(r));
     if (lost.length) problems.push(`loads: ${lost.length} of the ${written.length} messages a fork writes read back otherwise, from: ${describe(lost[0], 80)}`);
     const since = fork.path[0]?.type === "custom" && String(fork.path[0].name ?? "").includes("compact") ? " since the last compaction" : "";
-    if (state.transcript && existsSync11(state.transcript)) {
+    if (state.transcript && existsSync12(state.transcript)) {
       const resumed = canonical(resumeLines(readLines(state.transcript, state.cursor?.offset), head, stored, session));
-      const forked = canonical(text2.split("\n").filter(Boolean).map((l) => JSON.parse(l)));
+      const forked = canonical(text3.split("\n").filter(Boolean).map((l) => JSON.parse(l)));
       const at = resumed.findIndex((l, i) => l !== forked[i]);
       if (at >= 0 || resumed.length !== forked.length) {
         const i = at >= 0 ? at : Math.min(resumed.length, forked.length);
@@ -3293,8 +3442,8 @@ function verify(repo, session) {
       } else checked.push(`loads: ${resumed.length} lines${since}, the same in a fork as in the transcript`);
     } else checked.push(`loads: ${written.length} messages${since}, the same after a fork`);
   }
-  const ids = /* @__PURE__ */ new Set([...all.keys(), ...[...agents.values()].flat().map((r) => r.id)]);
-  const orphans = [...stored, ...[...agents.values()].flat()].filter((r) => typeof r.parentId === "string" && !ids.has(r.parentId));
+  const ids = /* @__PURE__ */ new Set([...all.keys(), ...[...agents2.values()].flat().map((r) => r.id)]);
+  const orphans = [...stored, ...[...agents2.values()].flat()].filter((r) => typeof r.parentId === "string" && !ids.has(r.parentId));
   if (orphans.length) problems.push(`file: ${orphans.length} records have a parent that is not saved, from: ${describe(orphans[0], 80)}`);
   if (readChecked(repo, session).truncated) problems.push("file: the last save was cut short; what it wrote whole reads back, the rest does not");
   checked.push(`file: ${stored.length} records, each with its parent`);
@@ -3305,7 +3454,7 @@ function verify(repo, session) {
 var where = (input, session) => repoFor(session, input.cwd ?? process.cwd());
 function inBackground(args, input) {
   if (process.env.BRAID_BACKGROUND === "0") return;
-  const cwd = input?.cwd && existsSync12(input.cwd) ? input.cwd : void 0;
+  const cwd = input?.cwd && existsSync13(input.cwd) ? input.cwd : void 0;
   const env = { ...process.env, ...input ? { BRAID_HOOK_INPUT: JSON.stringify(input) } : {} };
   spawn(process.execPath, [cliPath(), ...args], { detached: true, stdio: "ignore", cwd, env }).unref();
 }
@@ -3332,7 +3481,7 @@ function recap(repo, session, agent) {
   const state = loadState(repo, session);
   if (!state?.title && !state?.recap) return "";
   const name = state.turn ? turnName(session, state.turn) : session.slice(0, 8);
-  const fork = state.forkedFrom ? `, a fork of ${turnName(state.forkedFrom.session, state.forkedFrom.turn)}` : "";
+  const fork = state.forkedFrom ? `, a fork of ${prefixOf(repo, state.forkedFrom.session)}.${state.forkedFrom.turn}` : "";
   const head = `braid \xB7 ${name}${state.title ? ` \xB7 ${state.title.text}` : ""}${fork}`;
   return state.recap && agent === "codex" ? `${head}
 Last recap, ${ago(state.recap.at)}: ${state.recap.text}` : head;
@@ -3352,7 +3501,7 @@ function postToolUse(input) {
   const state = loadState(repo, session);
   if (!state || !behind(state, input.transcript_path ?? state.transcript)) return "";
   const stamp = join10(repo.cache, `${session}.saving`);
-  if (existsSync12(stamp) && Date.now() - statSync4(stamp).mtimeMs < 1e4) return "";
+  if (existsSync13(stamp) && Date.now() - statSync4(stamp).mtimeMs < 1e4) return "";
   mkdirSync6(repo.cache, { recursive: true });
   writeFileSync7(stamp, "");
   inBackground(["hook", "stop", ...input.agent ? ["--agent", input.agent] : [], "--detached"], input);
@@ -3371,27 +3520,8 @@ function sessionEnd(input) {
   return "";
 }
 
-// src/load.ts
-import { existsSync as existsSync13, readdirSync as readdirSync5 } from "node:fs";
-function allSessions(repo) {
-  if (!existsSync13(repo.sessions)) return [];
-  return readdirSync5(repo.sessions).filter((f) => f.endsWith(".json")).flatMap((f) => {
-    const state = loadState(repo, f.slice(0, -".json".length));
-    return state ? [{ session: state.session }] : [];
-  });
-}
-function resolve3(repo, target) {
-  const sessions = allSessions(repo);
-  const byId = sessions.filter((s) => s.session.startsWith(target));
-  if (byId.length > 0 || /^[0-9a-f-]{8,}$/.test(target)) return byId;
-  return sessions.filter((s) => {
-    const title = loadState(repo, s.session)?.title;
-    return title?.by === "user" && title.text === target;
-  });
-}
-
 // src/migrate.ts
-import { existsSync as existsSync14, readdirSync as readdirSync6, readFileSync as readFileSync7 } from "node:fs";
+import { existsSync as existsSync14, readdirSync as readdirSync6, readFileSync as readFileSync8 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
 import { join as join11 } from "node:path";
 var oldHome = () => process.env.BRAID_HOME || join11(homedir7(), ".braid");
@@ -3404,9 +3534,9 @@ function readOld(ref, opts) {
   const root = commit ? lsTree(commit, opts) : [];
   const dir = (name) => root.find((e) => e.name === name && e.type === "tree")?.sha;
   const records = dir("records") ? chunks(dir("records"), opts) : [];
-  const agents = /* @__PURE__ */ new Map();
-  if (dir("agents")) for (const a of lsTree(dir("agents"), opts).filter((e) => e.type === "tree")) agents.set(a.name, chunks(a.sha, opts));
-  return { records, agents };
+  const agents2 = /* @__PURE__ */ new Map();
+  if (dir("agents")) for (const a of lsTree(dir("agents"), opts).filter((e) => e.type === "tree")) agents2.set(a.name, chunks(a.sha, opts));
+  return { records, agents: agents2 };
 }
 var OBSOLETE = ["code", "published", "withheld", "terms", "edits", "private", "review", "commits", "importedSeq", "conv", "forkFrom", "copied", "first", "pendingMerge", "reparent", "notified"];
 function migrate(home2 = oldHome()) {
@@ -3416,7 +3546,7 @@ function migrate(home2 = oldHome()) {
   const opts = { gitDir: store };
   const old = (session) => {
     const file2 = join11(states, `${session}.json`);
-    return existsSync14(file2) ? JSON.parse(readFileSync7(file2, "utf8")) : void 0;
+    return existsSync14(file2) ? JSON.parse(readFileSync8(file2, "utf8")) : void 0;
   };
   const byConv = /* @__PURE__ */ new Map();
   for (const { ref } of forEachRef(["refs/sessions/"], opts)) {
@@ -3434,8 +3564,8 @@ function migrate(home2 = oldHome()) {
         kept++;
         continue;
       }
-      const { records, agents } = readOld(ref, opts);
-      appendRecords(repo, session, records, agents);
+      const { records, agents: agents2 } = readOld(ref, opts);
+      appendRecords(repo, session, records, agents2);
       const state = { ...old(session) ?? { session, harness: "claude-code", chunks: 1 } };
       for (const key of OBSOLETE) delete state[key];
       state.chunks = Math.max(1, Number(state.chunks ?? 1));
@@ -3458,7 +3588,7 @@ function waitingToMove(home2 = oldHome()) {
   return readdirSync6(states).some((f) => {
     if (!f.endsWith(".json")) return false;
     try {
-      const s = JSON.parse(readFileSync7(join11(states, f), "utf8"));
+      const s = JSON.parse(readFileSync8(join11(states, f), "utf8"));
       return (s.chunks ?? 0) > 0;
     } catch {
       return false;
@@ -3471,7 +3601,7 @@ function computeStatus(repo, session) {
   const state = loadState(repo, session);
   return { session, saved: (state?.chunks ?? 0) > 0, broken: state?.verified?.ok === false };
 }
-var plain = (_tone, text2) => text2;
+var plain = (_tone, text3) => text3;
 var SGR = {
   quiet: ["2", "22"],
   broken: ["31", "39"],
@@ -3488,12 +3618,12 @@ function render(s, paint = plain) {
 
 // src/statusline.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
-import { existsSync as existsSync15, readFileSync as readFileSync8 } from "node:fs";
+import { existsSync as existsSync15, readFileSync as readFileSync9 } from "node:fs";
 import { join as join12 } from "node:path";
 function previous(stdin) {
   const file2 = join12(configDir(), "statusline.json");
   if (!existsSync15(file2)) return "";
-  const { previous: previous2 } = JSON.parse(readFileSync8(file2, "utf8"));
+  const { previous: previous2 } = JSON.parse(readFileSync9(file2, "utf8"));
   if (!previous2 || isBraidLine(previous2)) return "";
   const r = spawnSync2("sh", ["-c", previous2], { input: stdin, encoding: "utf8", timeout: 3e3 });
   return (r.stdout ?? "").trimEnd();
@@ -3543,6 +3673,14 @@ Codex's $CODEX_THREAD_ID), or the one named with --session <id>.
     --to codex|claude-code|antigravity   as a new session of that agent's (by default the agent it runs in);
                               into antigravity (or agy), only a session agy wrote
     --new                     another session, even when the same fork was written before
+  braid export [<session>|--all] [--after <n>]   a session as text for an agent to read, each turn under
+                              its name; --all: every conversation the project keeps; --after: only the
+                              turns after turn n
+  braid create <name> --from <spec.json>   an agent: a session braid writes from the spec's turns, each
+                              written ({"user", "assistant"}) or copied ({"copy": "<session>.<n>"}); for
+                              an agent of that name, its next turns. braid fork <name> starts a fresh
+                              copy of it, with the spec's kickoff as its first prompt
+  braid agents                the project's agents, with what each was built from
   braid verify [<session>|--all]   check that a session was saved as it happened and loads back the same
   braid save                  save this session now (the Stop hook does this after each turn)
     --all                     every session on this machine that ran in this project, in any of its
@@ -3556,7 +3694,7 @@ Codex's $CODEX_THREAD_ID), or the one named with --session <id>.
 `;
 function readStdin() {
   try {
-    return readFileSync9(0, "utf8");
+    return readFileSync10(0, "utf8");
   } catch {
     return "";
   }
@@ -3574,22 +3712,23 @@ function needSession(flag) {
   if (!session) throw new Error("no session: run inside an agent session with braid installed, or pass --session <id>");
   return session;
 }
-function page(text2) {
+function page(text3) {
   const rows = process.stdout.rows ?? 0;
-  if (!process.stdout.isTTY || text2.split("\n").length < rows) {
-    process.stdout.write(text2);
+  if (!process.stdout.isTTY || text3.split("\n").length < rows) {
+    process.stdout.write(text3);
     return;
   }
-  const r = spawnSync3(process.env.PAGER || "less", { input: text2, stdio: ["pipe", "inherit", "inherit"], shell: true, env: { LESS: "FRX", ...process.env } });
-  if (r.error || r.status === 127) process.stdout.write(text2);
+  const r = spawnSync3(process.env.PAGER || "less", { input: text3, stdio: ["pipe", "inherit", "inherit"], shell: true, env: { LESS: "FRX", ...process.env } });
+  if (r.error || r.status === 127) process.stdout.write(text3);
 }
 var named = (repo, session) => {
   const turn = loadState(repo, session)?.turn;
-  return turn ? turnName(session, turn) : session.slice(0, 8);
+  const prefix = prefixOf(repo, session);
+  return turn ? `${prefix}.${turn}` : prefix;
 };
 function oneSession(repo, target, current) {
   if (!target) return { repo, session: needSession(current) };
-  const found = resolve3(repo, target);
+  const found = resolve2(repo, target);
   if (found.length === 1) return { repo, session: found[0].session };
   if (found.length > 1) throw new Error(`${target} matches ${found.length} sessions; name one (braid sessions lists them)`);
   const elsewhere = knownSessions(target).filter((k) => k.project && existsSync16(join13(k.project, ".braid")));
@@ -3617,7 +3756,9 @@ function main(argv) {
       undo: { type: "boolean" },
       new: { type: "boolean" },
       records: { type: "boolean" },
-      cwd: { type: "string" }
+      cwd: { type: "string" },
+      from: { type: "string" },
+      after: { type: "string" }
     }
   });
   const str = (k) => typeof opts[k] === "string" ? opts[k] : void 0;
@@ -3717,7 +3858,7 @@ function main(argv) {
       out(`  kept in ${sessionFile(repo, session)}`);
       if (state.ran && state.ran !== repo.top) out(`  ran in ${state.ran}`);
       if (s.broken) out(`  \u26A0 braid verify found problems when it last ran: ${(state.verified?.problems ?? []).join("; ")}`);
-      if (state.forkedFrom) out(`  a fork of ${turnName(state.forkedFrom.session, state.forkedFrom.turn)}`);
+      if (state.forkedFrom) out(`  a fork of ${prefixOf(repo, state.forkedFrom.session)}.${state.forkedFrom.turn}`);
       return 0;
     }
     case "sessions": {
@@ -3726,8 +3867,8 @@ function main(argv) {
       if (rows.length === 0) out(`braid: no saved sessions in ${repo.dir}`);
       for (const { f, state, at } of rows) {
         const where2 = state.ran && state.ran !== repo.top ? `, in ${basename2(state.ran)}` : "";
-        const fork = state.forkedFrom ? `, a fork of ${turnName(state.forkedFrom.session, state.forkedFrom.turn)}` : "";
-        out(`${named(repo, f.session).padEnd(14)} ${(state.title?.text ?? "").slice(0, 50).padEnd(50)} ${state.harness.padEnd(11)} ${ago(at)}${where2}${fork}`);
+        const fork = state.forkedFrom ? `, a fork of ${prefixOf(repo, state.forkedFrom.session)}.${state.forkedFrom.turn}` : "";
+        out(`${named(repo, f.session).padEnd(14)} ${(state.title?.text ?? "").slice(0, 50).padEnd(50)} ${(state.brain ? "agent" : state.harness).padEnd(11)} ${ago(at)}${where2}${fork}`);
       }
       return 0;
     }
@@ -3735,17 +3876,18 @@ function main(argv) {
       const { repo, session } = oneSession(here(), args[0], current);
       const records = readRecords(repo, session);
       if (!records.length) throw new Error(`${session.slice(0, 8)} is not saved here`);
-      const lines = [];
+      const lines2 = [];
+      const prefix = prefixOf(repo, session);
       for (const t of turnsOf(records, loadState(repo, session)?.turnsBefore)) {
         if (!t.start) continue;
         if (opts.records === true) {
-          for (const r of t.records.filter(isTurn)) lines.push(`${turnName(session, t.n).padEnd(12)}  ${(r.role ?? r.type).padEnd(9)} ${describe(r, 160).split("\n")[0]}`);
+          for (const r of t.records.filter(isTurn)) lines2.push(`${`${prefix}.${t.n}`.padEnd(12)}  ${(r.role ?? r.type).padEnd(9)} ${describe(r, 160).split("\n")[0]}`);
         } else {
           const did = turnDetail(t.records);
-          lines.push(`${turnName(session, t.n).padEnd(12)}  ${promptLine(t.start)}${did ? `  (${did})` : ""}`);
+          lines2.push(`${`${prefix}.${t.n}`.padEnd(12)}  ${promptLine(t.start)}${did ? `  (${did})` : ""}`);
         }
       }
-      page(lines.length ? `${lines.join("\n")}
+      page(lines2.length ? `${lines2.join("\n")}
 ` : "");
       return 0;
     }
@@ -3753,8 +3895,8 @@ function main(argv) {
       const repo = here();
       const to = harness(str("to") ?? currentAgent());
       const first = args[0];
-      const target = first !== void 0 && (!/\s/.test(first) || resolve3(repo, first).length > 0) ? first : void 0;
-      const prompt = (target === void 0 ? args : args.slice(1)).join(" ").trim() || void 0;
+      const target = first !== void 0 && (!/\s/.test(first) || resolve2(repo, first).length > 0) ? first : void 0;
+      let prompt = (target === void 0 ? args : args.slice(1)).join(" ").trim() || void 0;
       const start = (command2, flag) => prompt ? `${command2} ${flag ? `${flag} ` : ""}${shellWord(prompt)}` : command2;
       const resume = (dir2, id) => start(`  cd ${shellWord(dir2)} && ${claudeEnv()}claude --resume ${id} --fork-session`);
       const fresh = opts.new === true;
@@ -3767,23 +3909,63 @@ braid fork --new writes another.` : `braid: wrote ${what} as a new ${to.title} s
         if (transcript && existsSync16(transcript)) save(repo, current, transcript);
       }
       const m = target ? TURN.exec(target) : null;
-      if (m && !(m[1] && resolve3(repo, target).length)) {
+      if (m && !(m[1] && resolve2(repo, target).length)) {
         const { repo: kept2, session: session2 } = oneSession(repo, m[1] || void 0, current);
         const turn = findTurn(kept2, { session: session2 }, Number(m[2]));
         if (!turn) throw new Error(`${session2.slice(0, 8)} has no turn ${m[2]}; braid log lists its turns`);
-        out(wrote(`the conversation up to ${turnName(turn.found.session, turn.n)}`, replay(turn.repo, turn.found, to, { cwd: str("cwd"), fresh, until: turn.until, prompted: !!prompt })));
+        const brain = loadState(turn.repo, turn.found.session)?.brain;
+        prompt ??= brain?.kickoff;
+        const what = `${prefixOf(turn.repo, turn.found.session)}.${turn.n}`;
+        out(wrote(brain ? what : `the conversation up to ${what}`, replay(turn.repo, turn.found, to, { cwd: str("cwd"), fresh: fresh || !!brain, until: turn.until, prompted: !!prompt })));
         return 0;
       }
       const { repo: kept, session } = oneSession(repo, target, current);
       const state = loadState(kept, session);
       if (!state || state.chunks === 0) throw new Error(`${session.slice(0, 8)} is not saved yet`);
+      prompt ??= state.brain?.kickoff;
       const dir = to.agent === "claude-code" && state.harness === "claude-code" && !str("cwd") && !fresh ? launchDir(state.transcript) : void 0;
       if (dir) {
         const what = session === current ? "this conversation" : named(kept, session);
         out([`braid: to branch ${what} into a new window, run in a terminal:`, resume(dir, session), ...session === current ? ["or /branch to branch it in this window. braid saves the branch as a session of its own."] : []].join("\n"));
         return 0;
       }
-      out(wrote(session === current ? "this conversation" : named(kept, session), replay(kept, { session }, to, { cwd: str("cwd"), fresh, prompted: !!prompt })));
+      out(wrote(session === current ? "this conversation" : named(kept, session), replay(kept, { session }, to, { cwd: str("cwd"), fresh: fresh || !!state.brain, prompted: !!prompt })));
+      return 0;
+    }
+    case "export": {
+      const repo = here();
+      if (opts.all === true) {
+        const ids = conversations(repo);
+        if (!ids.length) out(`braid: no saved sessions in ${repo.dir}`);
+        process.stdout.write(ids.map((id) => exportText(repo, id)).join("\n"));
+        return 0;
+      }
+      const { repo: kept, session } = oneSession(repo, args[0], current);
+      process.stdout.write(exportText(kept, session, Number(str("after") ?? 0)));
+      return 0;
+    }
+    case "create": {
+      const repo = here();
+      const name = args[0];
+      const from = str("from");
+      if (!name || !from) throw new Error(`braid create <name> --from <spec.json>: the spec lists the agent's turns, {"user": "...", "assistant": "..."} or {"copy": "<session>.<n>"}`);
+      const r = create(repo, name, from, (target) => oneSession(repo, target, current));
+      const turn = r.state.turn ?? 0;
+      out(
+        r.fresh ? `braid: created ${name}, an agent of ${turn} turns, kept in ${sessionFile(repo, r.session)}. To start a fresh copy of it, run braid fork ${name}` : `braid: added ${turn - r.before} turn${turn - r.before === 1 ? "" : "s"} to ${name}, which is ${name}.${turn} now; braid fork ${name}.${r.before} starts it as it was`
+      );
+      return 0;
+    }
+    case "agents": {
+      const repo = here();
+      const rows = agents(repo);
+      if (!rows.length) out(`braid: no agents in ${repo.dir}; braid create makes one`);
+      for (const { state } of rows) {
+        const b = state.brain;
+        out(`${`${state.title?.text}.${state.turn ?? 0}`.padEnd(24)} ${(b.about ?? "").slice(0, 60).padEnd(60)} built ${ago(b.at)}`);
+        if (b.sources.length) out(`  from ${b.sources.join(", ")}`);
+        if (b.kickoff) out(`  starts with: ${printable(b.kickoff, 100)}`);
+      }
       return 0;
     }
     case "verify": {

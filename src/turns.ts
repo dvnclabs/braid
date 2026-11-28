@@ -62,17 +62,17 @@ export interface Turn {
 }
 
 /** Turn `n` of a session's line, with the session that holds it: a turn a fork's file leaves out is the session's it forks. */
-function turnOf(repo: Repo, session: string, n: number): { repo: Repo; session: string; turn: TurnRecords } | undefined {
+export function turnAt(repo: Repo, session: string, n: number): { repo: Repo; session: string; turn: TurnRecords } | undefined {
   const state = loadState(repo, session);
   const before = state?.turnsBefore ?? 0;
-  if (state?.forkedFrom && n <= before) return turnOf(repoFor(state.forkedFrom.session, repo.top), state.forkedFrom.session, n);
+  if (state?.forkedFrom && n <= before) return turnAt(repoFor(state.forkedFrom.session, repo.top), state.forkedFrom.session, n);
   const turn = turnsOf(readRecords(repo, session), before).find((t) => t.n === n && t.start);
   return turn && { repo, session, turn };
 }
 
 /** Turn `n` of a session. */
 export function findTurn(repo: Repo, found: Found, n: number): Turn | undefined {
-  const t = turnOf(repo, found.session, n);
+  const t = turnAt(repo, found.session, n);
   return t && lastTurn(t.turn.records) ? { repo: t.repo, found: { session: t.session }, n, until: t.turn.records.at(-1)!.id } : undefined;
 }
 
@@ -81,7 +81,7 @@ export function findTurn(repo: Repo, found: Found, n: number): Turn | undefined 
  * leaves out, found from where the turn it forks from ends in its file.
  */
 export function leftOut(repo: Repo, from: { session: string; turn: number }, records: Rec[]): number {
-  const source = turnOf(repoFor(from.session, repo.top), from.session, from.turn);
+  const source = turnAt(repoFor(from.session, repo.top), from.session, from.turn);
   const index = new Map(records.map((r, i) => [r.id, i] as const));
   // A fork into Claude Code writes each record under a uuid made from its id, and is saved under it.
   const at = (source?.turn.records ?? []).reduce((max, r) => Math.max(max, index.get(r.id) ?? index.get(uuidFor(r.id)) ?? -1), -1);

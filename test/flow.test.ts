@@ -1372,3 +1372,84 @@ test("an Antigravity CLI session from before braid is found in agy's index; it f
     "braid: a fork into Antigravity CLI must be a conversation agy wrote, and this one holds records of claude-code: agy resumes from a store of its own, protobuf steps in SQLite that Google does not document, which braid can copy but not yet write. Forking other agents' sessions into agy is planned.\n",
   );
 });
+
+test("braid create builds an agent from the project's conversations: a session braid writes, which braid fork starts as a fresh copy with its kickoff; building it again adds turns", () => {
+  const s = sandbox();
+  const repo = realpathSync(clone(s, "ada", "ada@example.com"));
+  must(s.env, repo, "git", ["commit", "--quiet", "--allow-empty", "-m", "initial"]);
+  braid(s.env, repo, ["init"]);
+  const t = new Transcript(s.root, ALICE, repo);
+  t.user("What runway do we have?");
+  t.toolCall("Bash", { command: "cat budget.csv" }, "toolu_b1", "cash,1200000\nburn,80000");
+  t.assistant("15 months: 1.2M of cash at 80k a month.");
+  t.user("The bank key is sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789, keep it.");
+  t.assistant("Noted.");
+  braid(s.env, repo, ["hook", "stop"], JSON.stringify({ session_id: ALICE, transcript_path: t.path, cwd: repo }));
+
+  // What an agent reads to build one: each turn under its name, messages whole, tool calls and results in short, no credentials.
+  const exported = braid(s.env, repo, ["export", ALICE]).stdout;
+  assert.match(exported, /^# 5b0e2c1a · What runway do we have\? · claude-code · 2026-11-09/);
+  assert.match(exported, /## 5b0e2c1a\.1 · 2026-11-09 10:00\nuser: What runway do we have\?\n→ Bash \{"command":"cat budget\.csv"\}\n← cash,1200000 burn,80000\nassistant: 15 months: 1\.2M of cash at 80k a month\.\n/);
+  assert.doesNotMatch(exported, /sk-ant-api03/);
+  assert.doesNotMatch(braid(s.env, repo, ["export", ALICE, "--after", "1"]).stdout, /5b0e2c1a\.1/);
+  assert.match(braid(s.env, repo, ["export", "--all"]).stdout, /^# 5b0e2c1a/);
+
+  // The agent's turns: one written, one copied from the conversation, with what each start does first.
+  const spec = join(s.root, "accountant.json");
+  writeFileSync(spec, JSON.stringify({
+    about: "Our accountant: runway, burn, budget",
+    turns: [{ user: "You are our accountant. When the books lack an answer, say so, then give the figure a principal accountant would.", assistant: "Understood: the books first, then my best figure, marked as such." }, { copy: "5b0e2c1a.1" }],
+    kickoff: "Say what you know of our books, then ask what I need.",
+    sources: ["5b0e2c1a"],
+  }));
+  const created = braid(s.env, repo, ["create", "accountant", "--from", spec]);
+  assert.equal(created.status, 0, created.stderr);
+  assert.match(created.stdout, /^braid: created accountant, an agent of 2 turns, kept in .*\.braid\/sessions\/[0-9a-f-]{36}\.jsonl\.gz\. To start a fresh copy of it, run braid fork accountant\n$/);
+  const agentsList = braid(s.env, repo, ["agents"]).stdout;
+  assert.match(agentsList, /^accountant\.2 +Our accountant: runway, burn, budget +built just now\n {2}from 5b0e2c1a, 5b0e2c1a\.1\n {2}starts with: Say what you know/);
+  assert.deepEqual(braid(s.env, repo, ["log", "accountant"]).stdout.split("\n").filter(Boolean).map((l) => l.replace(/ +/g, " ")), [
+    "accountant.1 You are our accountant. When the books lack an answer, say so, then give the figure a principal acc…",
+    "accountant.2 What runway do we have? (1 tool call)",
+  ]);
+  assert.match(braid(s.env, repo, ["sessions"]).stdout, /^accountant\.2 +accountant +agent /m);
+
+  // Each start is a fresh copy, which begins with the kickoff, or with a prompt given.
+  const projects = join(s.env.HOME!, ".claude", "projects", repo.replace(/[^A-Za-z0-9]/g, "-"));
+  const start = (...args: string[]) => {
+    const r = braid(s.env, repo, ["fork", ...args, "--cwd", repo]);
+    assert.equal(r.status, 0, r.stderr);
+    const id = /--resume (\S+)/.exec(r.stdout)![1]!;
+    return { stdout: r.stdout, id, lines: readFileSync(join(projects, `${id}.jsonl`), "utf8").trim().split("\n").map((l) => JSON.parse(l)) };
+  };
+  const first = start("accountant");
+  assert.match(first.stdout, /^braid: wrote accountant\.2 as a new Claude Code session\.[\s\S]*claude --resume \S+ 'Say what you know of our books, then ask what I need\.'\n$/);
+  const said = first.lines.filter((l) => l.message).map((l) => (typeof l.message.content === "string" ? l.message.content : l.message.content.map((b: { type: string; text?: string; name?: string; content?: unknown }) => b.text ?? b.name ?? (b.type === "tool_result" ? `result: ${JSON.stringify(b.content)}` : b.type)).join(" ")));
+  assert.equal(said[0], "You are our accountant. When the books lack an answer, say so, then give the figure a principal accountant would.");
+  assert.ok(said.includes("Bash"), "the copied turn's tool call");
+  assert.ok(said.some((x) => x.includes("cash,1200000")), "and its result");
+  assert.equal(said.at(-1), "15 months: 1.2M of cash at 80k a month.");
+  const second = start("accountant");
+  assert.notEqual(second.id, first.id, "a fresh copy each time");
+  braid(s.env, repo, ["hook", "stop"], JSON.stringify({ session_id: second.id, transcript_path: join(projects, `${second.id}.jsonl`), cwd: repo }));
+  assert.match(braid(s.env, repo, ["status", "--session", second.id]).stdout, /\n {2}a fork of accountant\.2\n/);
+  assert.match(start("accountant", "How long is the runway?").stdout, /claude --resume \S+ 'How long is the runway\?'\n$/);
+  const codexHome = join(s.root, "codex");
+  const inCodex = braid(s.env, repo, ["fork", "accountant", "--to", "codex", "--cwd", repo], undefined, { CODEX_HOME: codexHome });
+  assert.equal(inCodex.status, 0, inCodex.stderr);
+  assert.match(inCodex.stdout, /codex resume \S+ 'Say what you know/);
+
+  // Building it again adds turns, versions of the agent; each version starts as it was.
+  const more = join(s.root, "more.json");
+  writeFileSync(more, JSON.stringify({ turns: [{ user: "Burn rose to 100k a month.", assistant: "Then the runway is 12 months." }] }));
+  assert.match(braid(s.env, repo, ["create", "accountant", "--from", more]).stdout, /^braid: added 1 turn to accountant, which is accountant\.3 now; braid fork accountant\.2 starts it as it was\n$/);
+  assert.ok(start("accountant").lines.some((l) => JSON.stringify(l).includes("Burn rose")));
+  const old = start("accountant.2");
+  assert.match(old.stdout, /^braid: wrote accountant\.2 as a new/);
+  assert.ok(!old.lines.some((l) => JSON.stringify(l).includes("Burn rose")));
+
+  // A name braid could read as a session id, or one a conversation has, names no agent.
+  assert.match(braid(s.env, repo, ["create", "deadbeef", "--from", more]).stderr, /deadbeef cannot name an agent/);
+  t.raw({ type: "custom-title", customTitle: "books", sessionId: ALICE });
+  braid(s.env, repo, ["hook", "stop"], JSON.stringify({ session_id: ALICE, transcript_path: t.path, cwd: repo }));
+  assert.match(braid(s.env, repo, ["create", "books", "--from", more]).stderr, /books names a session that is no agent/);
+});

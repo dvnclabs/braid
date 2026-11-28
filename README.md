@@ -8,7 +8,7 @@
 
 **Efficient session manager.** braid saves every Claude Code, Codex and Antigravity CLI session as it happens, in the project it runs in, as plain files you can read and search. You can go back to any turn and continue it in a new window, in Claude Code or Codex, or, for an Antigravity CLI session, in agy.
 
-> **v0.5, for Claude Code, Codex and Antigravity CLI.** Sessions are kept in each project's `.braid` folder, one compressed, self-contained file each, and nothing leaves your machine. Version 0.1 kept them in a git repository of braid's own and could share them through a code repository's remote; that design is on the [`git-sharing`](https://github.com/dvnclabs/braid/tree/git-sharing) branch. See [Status of v0.5](docs/design.md#status-of-v05).
+> **v0.6, for Claude Code, Codex and Antigravity CLI.** Sessions are kept in each project's `.braid` folder, one compressed, self-contained file each, and nothing leaves your machine. Version 0.1 kept them in a git repository of braid's own and could share them through a code repository's remote; that design is on the [`git-sharing`](https://github.com/dvnclabs/braid/tree/git-sharing) branch. See [Status of v0.6](docs/design.md#status-of-v06).
 
 ## Install
 
@@ -64,6 +64,8 @@ $ braid log
 
 **Antigravity CLI.** `braid fork <session> --to antigravity` (or `--to agy`) continues an agy session in agy, from its end or the end of any turn, and gives you `cd <dir> && agy --conversation <id>`. agy resumes a conversation only from its own store, protobuf steps in SQLite that Google does not document. braid cannot write that store yet, so it copies agy's record of the conversation up to the fork's turn under a new id. Only a session agy wrote forks into agy, and a session of another agent's stops with a message that says so. An agy session forks into Claude Code and Codex like any other. braid does not yet know which session a command run inside agy belongs to, so name the session in commands you run there: `braid log <session>`, `braid fork <session>.<n>`.
 
+**Agents.** A project's conversations hold what its people know. `/braid:create accountant` has the agent you are talking to read them (`braid export --all`) and write an agent: a session braid keeps under that name, whose turns say who it is and what it knows. In the fields the conversations discuss, it takes the views and tone of the people who discussed them, and it knows the project as they do. When what it knows lacks an answer, it says so first, then gives the answer a principal expert of the field would give. `/braid:create ada-lovelace` writes a profile of a person from what they said, and `/braid:create` alone proposes every agent the conversations support. `braid fork accountant` starts a fresh copy of the agent in a new window, in Claude Code or, with `--to codex`, in Codex. Each copy begins with the agent's kickoff, for example connecting the knowledge base it needs, or with the prompt you give. Building an agent again adds turns after its last, so each version stays: `braid fork accountant.12` starts it as it was then. `braid agents` lists the project's agents and what each was built from. braid calls no model of its own: the agent you run writes the turns, and `braid create <name> --from <spec.json>` writes them down.
+
 **Come back.** When you resume a session, or open a fork of one, braid shows what it is about: `braid · 5b0e2c1a.12 · Webhook retries`. In Codex, which writes no recaps, it adds Claude Code's latest recap of the session too. `braid status` shows both, where the session is kept, the worktree it ran in and what it was forked from, and `braid sessions` lists every session of the project.
 
 | Command | |
@@ -71,6 +73,7 @@ $ braid log
 | `/braid:init` | set up braid on this machine and in this project, and save this conversation |
 | `/braid:status` | this session's newest turn, what it is about, and where it is kept |
 | `/braid:fork [session \| session.N \| .N] [--to codex] [prompt]` | the command to continue this session, another one, or one from the end of its turn N, in a new window, in Claude Code or Codex, starting with your prompt when you give one |
+| `/braid:create [name]` | an agent built from the project's conversations, or, with no name, every agent they support; `braid fork <name>` starts a fresh copy of it |
 
 Asking in plain language works too: "fork this from turn 4 into Codex".
 

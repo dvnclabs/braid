@@ -12,6 +12,7 @@ import { behind, register, save } from "./save.ts";
 import { cliPath, writePointer } from "./setup.ts";
 import { loadState, saveState } from "./state.ts";
 import type { Format } from "./transcript.ts";
+import { prefixOf } from "./brain.ts";
 import { turnName } from "./turns.ts";
 import { verify } from "./verify.ts";
 
@@ -65,7 +66,7 @@ export function recap(repo: Repo, session: string, agent: Format): string {
   const state = loadState(repo, session);
   if (!state?.title && !state?.recap) return "";
   const name = state.turn ? turnName(session, state.turn) : session.slice(0, 8);
-  const fork = state.forkedFrom ? `, a fork of ${turnName(state.forkedFrom.session, state.forkedFrom.turn)}` : "";
+  const fork = state.forkedFrom ? `, a fork of ${prefixOf(repo, state.forkedFrom.session)}.${state.forkedFrom.turn}` : "";
   const head = `braid · ${name}${state.title ? ` · ${state.title.text}` : ""}${fork}`;
   return state.recap && agent === "codex" ? `${head}\nLast recap, ${ago(state.recap.at)}: ${state.recap.text}` : head;
 }

@@ -19,6 +19,7 @@ import { computeStatus } from "./status.ts";
 import { statusline } from "./statusline.ts";
 import { readRecords, sessionFile } from "./store.ts";
 import { findTurn, TURN, turnDetail, turnName, turnsOf } from "./turns.ts";
+import { agents, conversations, create, exportText, prefixOf } from "./brain.ts";
 import { verify } from "./verify.ts";
 import { VERSION } from "./version.ts";
 
@@ -44,6 +45,14 @@ Codex's $CODEX_THREAD_ID), or the one named with --session <id>.
     --to codex|claude-code|antigravity   as a new session of that agent's (by default the agent it runs in);
                               into antigravity (or agy), only a session agy wrote
     --new                     another session, even when the same fork was written before
+  braid export [<session>|--all] [--after <n>]   a session as text for an agent to read, each turn under
+                              its name; --all: every conversation the project keeps; --after: only the
+                              turns after turn n
+  braid create <name> --from <spec.json>   an agent: a session braid writes from the spec's turns, each
+                              written ({"user", "assistant"}) or copied ({"copy": "<session>.<n>"}); for
+                              an agent of that name, its next turns. braid fork <name> starts a fresh
+                              copy of it, with the spec's kickoff as its first prompt
+  braid agents                the project's agents, with what each was built from
   braid verify [<session>|--all]   check that a session was saved as it happened and loads back the same
   braid save                  save this session now (the Stop hook does this after each turn)
     --all                     every session on this machine that ran in this project, in any of its
@@ -90,10 +99,11 @@ function page(text: string): void {
   if (r.error || r.status === 127) process.stdout.write(text);
 }
 
-/** A session's name with its newest turn: 5b0e2c1a.12. */
+/** A session's name with its newest turn: 5b0e2c1a.12, or accountant.12 for an agent. */
 const named = (repo: Repo, session: string): string => {
   const turn = loadState(repo, session)?.turn;
-  return turn ? turnName(session, turn) : session.slice(0, 8);
+  const prefix = prefixOf(repo, session);
+  return turn ? `${prefix}.${turn}` : prefix;
 };
 
 /**
@@ -133,6 +143,8 @@ function main(argv: string[]): number {
       new: { type: "boolean" },
       records: { type: "boolean" },
       cwd: { type: "string" },
+      from: { type: "string" },
+      after: { type: "string" },
     },
   });
   const str = (k: string) => (typeof opts[k] === "string" ? (opts[k] as string) : undefined);
@@ -243,7 +255,7 @@ function main(argv: string[]): number {
       out(`  kept in ${sessionFile(repo, session)}`);
       if (state.ran && state.ran !== repo.top) out(`  ran in ${state.ran}`);
       if (s.broken) out(`  ⚠ braid verify found problems when it last ran: ${(state.verified?.problems ?? []).join("; ")}`);
-      if (state.forkedFrom) out(`  a fork of ${turnName(state.forkedFrom.session, state.forkedFrom.turn)}`);
+      if (state.forkedFrom) out(`  a fork of ${prefixOf(repo, state.forkedFrom.session)}.${state.forkedFrom.turn}`);
       return 0;
     }
     case "sessions": {
@@ -258,8 +270,8 @@ function main(argv: string[]): number {
       for (const { f, state, at } of rows) {
         // The worktree a session ran in, for a project whose worktrees share its sessions.
         const where = state!.ran && state!.ran !== repo.top ? `, in ${basename(state!.ran)}` : "";
-        const fork = state!.forkedFrom ? `, a fork of ${turnName(state!.forkedFrom.session, state!.forkedFrom.turn)}` : "";
-        out(`${named(repo, f.session).padEnd(14)} ${(state!.title?.text ?? "").slice(0, 50).padEnd(50)} ${state!.harness.padEnd(11)} ${ago(at)}${where}${fork}`);
+        const fork = state!.forkedFrom ? `, a fork of ${prefixOf(repo, state!.forkedFrom.session)}.${state!.forkedFrom.turn}` : "";
+        out(`${named(repo, f.session).padEnd(14)} ${(state!.title?.text ?? "").slice(0, 50).padEnd(50)} ${(state!.brain ? "agent" : state!.harness).padEnd(11)} ${ago(at)}${where}${fork}`);
       }
       return 0;
     }
@@ -268,14 +280,15 @@ function main(argv: string[]): number {
       const records = readRecords(repo, session);
       if (!records.length) throw new Error(`${session.slice(0, 8)} is not saved here`);
       const lines: string[] = [];
+      const prefix = prefixOf(repo, session);
       for (const t of turnsOf(records, loadState(repo, session)?.turnsBefore)) {
         if (!t.start) continue;
         if (opts.records === true) {
           // Each record, under its turn's name.
-          for (const r of t.records.filter(isTurn)) lines.push(`${turnName(session, t.n).padEnd(12)}  ${(r.role ?? r.type).padEnd(9)} ${describe(r, 160).split("\n")[0]}`);
+          for (const r of t.records.filter(isTurn)) lines.push(`${`${prefix}.${t.n}`.padEnd(12)}  ${(r.role ?? r.type).padEnd(9)} ${describe(r, 160).split("\n")[0]}`);
         } else {
           const did = turnDetail(t.records);
-          lines.push(`${turnName(session, t.n).padEnd(12)}  ${promptLine(t.start)}${did ? `  (${did})` : ""}`);
+          lines.push(`${`${prefix}.${t.n}`.padEnd(12)}  ${promptLine(t.start)}${did ? `  (${did})` : ""}`);
         }
       }
       page(lines.length ? `${lines.join("\n")}\n` : "");
@@ -289,7 +302,7 @@ function main(argv: string[]): number {
       // argument with a space in it that names no session is the prompt, for this session.
       const first = args[0];
       const target = first !== undefined && (!/\s/.test(first) || resolve(repo, first).length > 0) ? first : undefined;
-      const prompt = (target === undefined ? args : args.slice(1)).join(" ").trim() || undefined;
+      let prompt = (target === undefined ? args : args.slice(1)).join(" ").trim() || undefined;
       const start = (command: string, flag?: string) => (prompt ? `${command} ${flag ? `${flag} ` : ""}${shellWord(prompt)}` : command);
       const resume = (dir: string, id: string) => start(`  cd ${shellWord(dir)} && ${claudeEnv()}claude --resume ${id} --fork-session`);
       const fresh = opts.new === true;
@@ -308,13 +321,18 @@ function main(argv: string[]): number {
         const { repo: kept, session } = oneSession(repo, m[1] || undefined, current);
         const turn = findTurn(kept, { session }, Number(m[2]));
         if (!turn) throw new Error(`${session.slice(0, 8)} has no turn ${m[2]}; braid log lists its turns`);
+        // An agent starts as a fresh copy each time, with its kickoff unless a prompt is given.
+        const brain = loadState(turn.repo, turn.found.session)?.brain;
+        prompt ??= brain?.kickoff;
+        const what = `${prefixOf(turn.repo, turn.found.session)}.${turn.n}`;
         // A turn a fork's file leaves out, from before a compaction, is forked from the session that holds it.
-        out(wrote(`the conversation up to ${turnName(turn.found.session, turn.n)}`, replay(turn.repo, turn.found, to, { cwd: str("cwd"), fresh, until: turn.until, prompted: !!prompt })));
+        out(wrote(brain ? what : `the conversation up to ${what}`, replay(turn.repo, turn.found, to, { cwd: str("cwd"), fresh: fresh || !!brain, until: turn.until, prompted: !!prompt })));
         return 0;
       }
       const { repo: kept, session } = oneSession(repo, target, current);
       const state = loadState(kept, session);
       if (!state || state.chunks === 0) throw new Error(`${session.slice(0, 8)} is not saved yet`);
+      prompt ??= state.brain?.kickoff;
       // A Claude Code session of this machine, continued in Claude Code: Claude Code forks it, with everything it holds.
       const dir = to.agent === "claude-code" && state.harness === "claude-code" && !str("cwd") && !fresh ? launchDir(state.transcript) : undefined;
       if (dir) {
@@ -322,7 +340,46 @@ function main(argv: string[]): number {
         out([`braid: to branch ${what} into a new window, run in a terminal:`, resume(dir, session), ...(session === current ? ["or /branch to branch it in this window. braid saves the branch as a session of its own."] : [])].join("\n"));
         return 0;
       }
-      out(wrote(session === current ? "this conversation" : named(kept, session), replay(kept, { session }, to, { cwd: str("cwd"), fresh, prompted: !!prompt })));
+      out(wrote(session === current ? "this conversation" : named(kept, session), replay(kept, { session }, to, { cwd: str("cwd"), fresh: fresh || !!state.brain, prompted: !!prompt })));
+      return 0;
+    }
+    case "export": {
+      // Sessions as text for an agent to read, which it builds agents from: one, or every conversation the project keeps.
+      const repo = here();
+      if (opts.all === true) {
+        const ids = conversations(repo);
+        if (!ids.length) out(`braid: no saved sessions in ${repo.dir}`);
+        process.stdout.write(ids.map((id) => exportText(repo, id)).join("\n"));
+        return 0;
+      }
+      const { repo: kept, session } = oneSession(repo, args[0], current);
+      process.stdout.write(exportText(kept, session, Number(str("after") ?? 0)));
+      return 0;
+    }
+    case "create": {
+      const repo = here();
+      const name = args[0];
+      const from = str("from");
+      if (!name || !from) throw new Error('braid create <name> --from <spec.json>: the spec lists the agent\'s turns, {"user": "...", "assistant": "..."} or {"copy": "<session>.<n>"}');
+      const r = create(repo, name, from, (target) => oneSession(repo, target, current));
+      const turn = r.state.turn ?? 0;
+      out(
+        r.fresh
+          ? `braid: created ${name}, an agent of ${turn} turns, kept in ${sessionFile(repo, r.session)}. To start a fresh copy of it, run braid fork ${name}`
+          : `braid: added ${turn - r.before} turn${turn - r.before === 1 ? "" : "s"} to ${name}, which is ${name}.${turn} now; braid fork ${name}.${r.before} starts it as it was`,
+      );
+      return 0;
+    }
+    case "agents": {
+      const repo = here();
+      const rows = agents(repo);
+      if (!rows.length) out(`braid: no agents in ${repo.dir}; braid create makes one`);
+      for (const { state } of rows) {
+        const b = state.brain!;
+        out(`${`${state.title?.text}.${state.turn ?? 0}`.padEnd(24)} ${(b.about ?? "").slice(0, 60).padEnd(60)} built ${ago(b.at)}`);
+        if (b.sources.length) out(`  from ${b.sources.join(", ")}`);
+        if (b.kickoff) out(`  starts with: ${printable(b.kickoff, 100)}`);
+      }
       return 0;
     }
     case "verify": {

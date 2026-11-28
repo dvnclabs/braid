@@ -8,7 +8,7 @@
     {
       "name": "braid",
       "source": "./",
-      "description": "braid: efficient session manager. Saves every Claude Code, Codex and Antigravity CLI session in the project it runs in, as it happens, so you can go back to any turn and continue it in Claude Code or Codex, and an Antigravity CLI session in agy too."
+      "description": "braid: efficient session manager. Saves every Claude Code, Codex and Antigravity CLI session in the project it runs in, as it happens, so you can go back to any turn and continue it in Claude Code or Codex, and an Antigravity CLI session in agy too, and build agents from a project's conversations."
     }
   ]
 }

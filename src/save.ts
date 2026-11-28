@@ -236,8 +236,13 @@ function toolCallRecord(repo: Repo, state: SessionState, out: Rec[], id: string 
  * CLI's. The fork's saves then read the agent's file from its start.
  */
 export function seed(repo: Repo, state: SessionState, records: Rec[]): void {
-  writeChunk(repo, state, records, { time: records[0]?.time }, new Map());
+  writeRecords(repo, state, records, { time: records[0]?.time });
   state.cursor = START;
+}
+
+/** Appends records braid wrote, read from no agent's file, as an agent's turns; `header` starts a new file. */
+export function writeRecords(repo: Repo, state: SessionState, records: Rec[], header: Record<string, unknown>): number {
+  return writeChunk(repo, state, records, header, new Map());
 }
 
 /** Registers a session with its transcript and the checkout it runs in, without saving anything yet. */
