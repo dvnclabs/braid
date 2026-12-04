@@ -5,11 +5,11 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { codex } from "@leostera/atxf/codex";
-import { unstashText } from "./blobs.ts";
-import { AGENT as AGY, agyDb, agyTranscript, copyConversation, stepOf } from "./antigravity.ts";
+import { unstash, unstashText } from "./blobs.ts";
+import { AGENT as AGY, agyDb, agySteps, agyTranscript, copyConversation, stepOf, writeConversation } from "./antigravity.ts";
 import { asCodexShowed, braidOf, forModel, sourceOf, type Rec } from "./records.ts";
 import { forkText, keptUuids, linear, ownLine, rewrite, shellWord, type ForkRecords, type Line } from "./replay.ts";
-import type { Repo } from "./repo.ts";
+import { checkoutOf, type Repo } from "./repo.ts";
 import type { Format } from "./transcript.ts";
 
 export interface Written {
@@ -47,18 +47,21 @@ type Attachment = { type?: string; prompt?: unknown; commandMode?: string; origi
  * is the user's message, and one from another session a note. A message in
  * the user's place that the user did not write, such as a notice that a
  * background task finished, is a note too; older versions also wrote those
- * notices as typed messages, which stay behind.
+ * notices as typed messages, which stay behind. What Claude Code wrote in the
+ * model's place when a request failed (an expired login, say) its model never
+ * read, and stays behind too.
  */
 function asClaudeCodeShowed(records: Rec[]): Rec[] {
-  return records.map((r) => {
+  return records.flatMap((r) => {
     const line = ownLine(r);
+    if (line?.isApiErrorMessage === true) return [];
     const origin = (line?.origin as { kind?: string } | undefined)?.kind;
-    if (r.type === "message" && r.role === "user" && origin && origin !== "human") return { ...r, display: false };
+    if (r.type === "message" && r.role === "user" && origin && origin !== "human") return [{ ...r, display: false }];
     const a = line?.attachment as Attachment | undefined;
-    if (r.type !== "custom" || a?.type !== "queued_command" || a.commandMode !== "prompt" || typeof a.prompt !== "string") return r;
-    if (a.prompt.trimStart().startsWith("<task-notification>")) return r;
+    if (r.type !== "custom" || a?.type !== "queued_command" || a.commandMode !== "prompt" || typeof a.prompt !== "string") return [r];
+    if (a.prompt.trimStart().startsWith("<task-notification>")) return [r];
     const own = !a.origin || a.origin.kind === "human";
-    return { type: "message", id: r.id, parentId: r.parentId, time: r.time, role: "user", content: a.prompt, ...(own ? {} : { display: false }) };
+    return [{ type: "message", id: r.id, parentId: r.parentId, time: r.time, role: "user", content: a.prompt, ...(own ? {} : { display: false }) }];
   });
 }
 
@@ -192,9 +195,74 @@ export function codexLineOf(r: Rec): Line | undefined {
  */
 const withProvider = (line: Line): Line => ({ ...line, payload: { model_provider: CODEX.provider, ...(line.payload as Line) } });
 
+/**
+ * Records of any agent as their model read them, for `to`'s model: one line of
+ * history, each response whole before its results and the results before the
+ * notes on them, with reasoning only `to`'s provider wrote, a failed call's
+ * result as its text, and paths moved by `pairs`.
+ */
+function asModelRead(records: Rec[], to: Harness, pairs: [string, string][]): Rec[] {
+  return linear(resultsFirst(batched(forModel(rewrite(asCodexShowed(asClaudeCodeShowed(records), to.agent), pairs), to.provider).map(asText))));
+}
+
+/** The ids of the tool calls in a record. */
+const callsIn = (r: Rec): string[] =>
+  r.type === "message" && Array.isArray(r.content) ? (r.content as { type?: string; id?: unknown }[]).flatMap((b) => (b?.type === "tool_call" && typeof b.id === "string" ? [b.id] : [])) : [];
+
+/**
+ * The context path with the rest of each response on it, from `records`, the
+ * whole conversation. Claude Code writes a batch of parallel calls a block per
+ * line, each result under its call, as a branch: the path to the head can
+ * leave out calls of a response and their results, which the model read, and
+ * which Claude Code puts back when it resumes, as it does for a response a
+ * compaction kept part of. Each response goes out whole where it starts on the
+ * path, with the results of its calls the path leaves out after it.
+ */
+function withResponses(path: Rec[], records: Rec[]): Rec[] {
+  const responses = new Set(path.flatMap((r) => responseOf(r) ?? []));
+  if (!responses.size) return path;
+  const of = new Map<string, Rec[]>();
+  const results = new Map<string, Rec>();
+  for (const r of records) {
+    const id = responseOf(r);
+    if (id && responses.has(id)) of.set(id, [...(of.get(id) ?? []), r]);
+    if (r.type === "message" && r.role === "tool" && typeof r.toolCallId === "string" && !results.has(r.toolCallId)) results.set(r.toolCallId, r);
+  }
+  const onPath = new Set(path.map((r) => r.id));
+  const out: Rec[] = [];
+  const seen = new Set<string>();
+  const emit = (r: Rec) => {
+    if (seen.has(r.id)) return;
+    seen.add(r.id);
+    out.push(r);
+  };
+  for (const r of path) {
+    const group = of.get(responseOf(r) ?? "");
+    if (group && !seen.has(r.id)) {
+      group.forEach(emit);
+      for (const id of group.flatMap(callsIn)) {
+        const result = results.get(id);
+        if (result && !onPath.has(result.id)) emit(result);
+      }
+    }
+    emit(r);
+  }
+  return out;
+}
+
+/**
+ * The context path of a fork as the model read it: with the messages a Claude
+ * Code compaction at its start kept, which Claude Code puts back after it, and
+ * each response on it whole.
+ */
+function withKept(fork: ForkRecords, all: Map<string, Rec>): Rec[] {
+  const kept = fork.path[0] ? keptUuids(ownLine(fork.path[0])).flatMap((u) => (all.has(u) ? [all.get(u)!] : [])) : [];
+  return withResponses(kept.length ? [...fork.path.slice(0, 2), ...kept, ...fork.path.slice(2)] : fork.path, [...all.values()]);
+}
+
 /** Records of other agents as Codex lines: the conversation as their model read it, converted by ATXF. The first line is a session_meta. */
 function converted(records: Rec[], cwd: string, pairs: [string, string][], session: string, now: Date): Line[] {
-  const prepared = linear(resultsFirst(batched(forModel(rewrite(asCodexShowed(asClaudeCodeShowed(records), "codex"), pairs), CODEX.provider).map(asText))));
+  const prepared = asModelRead(records, CODEX, pairs);
   const header = { type: "transcript", atxf: "0.1", id: session, time: now.toISOString(), source: { agent: "braid", sessionId: session }, workspace: { cwd } };
   return codex
     .fromAtxf({ header, records: prepared } as never, { carry: false })
@@ -213,8 +281,7 @@ function converted(records: Rec[], cwd: string, pairs: [string, string][], sessi
  * id, time and directory.
  */
 export function codexText(fork: ForkRecords, all: Map<string, Rec>, cwd: string, pairs: [string, string][], session: string, now: Date): string {
-  const kept = fork.path[0] ? keptUuids(ownLine(fork.path[0])).flatMap((u) => (all.has(u) ? [all.get(u)!] : [])) : [];
-  const path = kept.length ? [...fork.path.slice(0, 2), ...kept, ...fork.path.slice(2)] : fork.path;
+  const path = withKept(fork, all);
   const onPath = new Set(path.map((r) => r.id));
   const sequence = [...path, ...fork.records.filter((r) => codexLineOf(r) && !onPath.has(r.id))];
   if (!sequence.some((r) => codexLineOf(r))) return outputsAnswerCalls(converted(path, cwd, pairs, session, now).map((l, i) => JSON.stringify(i === 0 ? withProvider(l) : l)).join("\n") + "\n");
@@ -270,31 +337,52 @@ export const CODEX: Harness = {
 };
 
 /**
- * Antigravity CLI resumes a conversation from its own database, of protobuf
- * steps Google does not document (see antigravity.ts). braid does not write
- * those steps, so a fork into agy is a copy of a conversation agy wrote, cut
- * at the fork's step: its path must be agy's records, all of one conversation.
- * agy writes the fork's transcript from the step after it, so braid's file of
- * the fork starts with the history, under the fork's own names. Paths stay as
- * they are, and so does the workspace agy noted for the conversation.
+ * Antigravity CLI resumes a conversation from its own database of protobuf
+ * steps (see antigravity.ts). A fork of a conversation agy wrote, all of one,
+ * is a copy of agy's database cut at the fork's step: agy resumes it with all
+ * it kept, as its models' signed reasoning and the settings of each prompt.
+ * Any other fork, as of a Claude Code or Codex session, or of one that went
+ * through another agent, braid writes: a step per message of the context path,
+ * as the model read it, with what a Claude Code compaction kept, and paths
+ * moved to the fork's directory. agy gives its model another's tool calls as
+ * they were made, under their own names, and writes the fork's transcript
+ * from the step after the last it was given, so braid's file of the fork
+ * starts with the history agy holds, the last record named after the last
+ * step.
  */
 export const ANTIGRAVITY: Harness = {
   agent: AGY,
   title: "Antigravity CLI",
   provider: "google",
-  write(fork, _all, _cwd, _pairs, session) {
+  write(fork, all, cwd, pairs, session, from) {
     const head = fork.path.at(-1);
     const step = head ? stepOf(head) : undefined;
-    const foreign = fork.path.find((r) => sourceOf(r) !== AGY);
-    const from = new Set(fork.path.map((r) => braidOf(r).session));
-    if (foreign || step === undefined || from.size !== 1)
-      throw new Error(
-        `a fork into Antigravity CLI must be a conversation agy wrote${foreign ? `, and this one holds records of ${sourceOf(foreign) ?? "braid"}` : ""}: ` +
-          "agy resumes from a store of its own, protobuf steps in SQLite that Google does not document, which braid can copy but not yet write. Forking other agents' sessions into agy is planned.",
-      );
-    const lines = copyConversation([...from][0]!, session, step);
-    const named = (r: Rec) => `${r.id.slice(0, r.id.lastIndexOf("@"))}@${session.slice(0, 8)}`;
-    const records = fork.path.map((r, i) => ({ ...r, id: named(r), parentId: i ? named(fork.path[i - 1]!) : null }));
+    const sources = new Set(fork.path.map((r) => braidOf(r).session));
+    const source = sources.size === 1 ? [...sources][0] : undefined;
+    const tag = session.slice(0, 8);
+    if (step !== undefined && source && fork.path.every((r) => sourceOf(r) === AGY) && existsSync(agyDb(source))) {
+      const lines = copyConversation(source, session, step);
+      const named = (r: Rec) => `${r.id.slice(0, r.id.lastIndexOf("@"))}@${tag}`;
+      const records = fork.path.map((r, i) => ({ ...r, id: named(r), parentId: i ? named(fork.path[i - 1]!) : null }));
+      return { session, file: agyTranscript(session), lines, records };
+    }
+    const read = asModelRead(withKept(fork, all), ANTIGRAVITY, pairs);
+    // The bytes of each image go into agy's steps; braid's file keeps naming them.
+    const { steps, of } = agySteps(unstash(read, [from]));
+    if (!steps.length) throw new Error("this fork holds nothing Antigravity CLI's model would read: no prompt, response or result");
+    const lines = writeConversation(session, steps, cwd, checkoutOf(cwd));
+    // Each record is named after its step, and the records of a step before its last after their place in it.
+    // In the order of agy's steps, which puts each batch's results in the order of its calls.
+    const kept = read.flatMap((r, i) => (of[i] === undefined ? [] : [{ r, step: of[i]! }])).sort((a, b) => a.step - b.step);
+    const total = new Map<number, number>();
+    for (const k of kept) total.set(k.step, (total.get(k.step) ?? 0) + 1);
+    const placed = new Map<number, number>();
+    const names = kept.map(({ step }) => {
+      const k = placed.get(step) ?? 0;
+      placed.set(step, k + 1);
+      return k + 1 < total.get(step)! ? `agy-${step}.${k}@${tag}` : `agy-${step}@${tag}`;
+    });
+    const records = kept.map(({ r }, i) => ({ ...r, id: names[i]!, parentId: i ? names[i - 1]! : null }));
     return { session, file: agyTranscript(session), lines, records };
   },
   existing: (session) => (existsSync(agyDb(session)) ? agyTranscript(session) : undefined),

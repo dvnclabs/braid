@@ -1,23 +1,28 @@
 // Antigravity CLI (agy), Google's terminal coding agent: where it keeps its
 // conversations, how braid reads them, what its hooks give, and how braid
-// copies a conversation for a fork. The harness that uses these is ANTIGRAVITY,
-// in harness.ts, and braid init adds braid's hooks to agy in setup.ts.
+// writes a conversation for a fork. The harness that uses these is
+// ANTIGRAVITY, in harness.ts, and braid init adds braid's hooks to agy in
+// setup.ts.
 //
 // agy keeps each conversation twice, under ~/.gemini/antigravity-cli:
-// conversations/<id>.db, a SQLite database whose steps are protobuf messages
-// Google does not document, which is what agy resumes from; and
+// conversations/<id>.db, a SQLite database whose steps are protobuf messages,
+// which is what agy resumes from; and
 // brain/<id>/.system_generated/logs/transcript_full.jsonl, one JSON line per
 // step, appended as the conversation goes, which agy's hooks name as the
-// transcript. braid saves the transcript, as it saves a Codex rollout. It does
-// not write agy's steps: a fork into agy is a copy of a conversation agy wrote,
-// cut at the fork's step. Writing steps, which would let any session fork into
-// agy, means encoding agy's protobuf messages.
-import { chmodSync, existsSync, renameSync, rmSync } from "node:fs";
+// transcript. braid saves the transcript, as it saves a Codex rollout. A fork
+// into agy is a database: a copy of one agy wrote, cut at the fork's step, or,
+// for a conversation that is not all agy's, one braid writes, a step per
+// message (agySteps). Google does not document the steps; agy carries their
+// definitions (gemini_coder.Step, in exa.cortex_pb), and the field numbers
+// braid writes are read from them.
+import { randomUUID } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { jsonl, nativeOf } from "@leostera/atxf";
 import type { HookInput } from "./hooks.ts";
+import { message, type Message } from "./protobuf.ts";
 import { nativeLine, type Rec } from "./records.ts";
 import type { OnMachine } from "./registry.ts";
 
@@ -194,4 +199,214 @@ export function copyConversation(source: string, target: string, step: number): 
   }
   renameSync(tmp, to);
   return kept;
+}
+
+/**
+ * The tables of an agy conversation database, as agy makes them. agy reads a
+ * conversation only from a database whose user_version is 1; one at 0 resumes
+ * as a conversation with no history.
+ */
+const SCHEMA = [
+  "CREATE TABLE `trajectory_meta` (`trajectory_id` text,`cascade_id` text,`trajectory_type` integer,`source` integer,PRIMARY KEY (`trajectory_id`))",
+  "CREATE TABLE `steps` (`idx` integer,`step_type` integer NOT NULL DEFAULT 0,`status` integer NOT NULL DEFAULT 0,`has_subtrajectory` numeric NOT NULL DEFAULT false,`metadata` blob,`error_details` blob,`permissions` blob,`task_details` blob,`render_info` blob,`step_payload` blob,`step_format` integer NOT NULL DEFAULT 0,PRIMARY KEY (`idx`))",
+  "CREATE TABLE `gen_metadata` (`idx` integer,`data` blob,`size` integer NOT NULL DEFAULT 0,PRIMARY KEY (`idx`))",
+  "CREATE TABLE `executor_metadata` (`idx` integer,`data` blob,PRIMARY KEY (`idx`))",
+  "CREATE TABLE `parent_references` (`idx` integer,`data` blob,PRIMARY KEY (`idx`))",
+  'CREATE TABLE `trajectory_metadata_blob` (`id` text DEFAULT "main",`data` blob,PRIMARY KEY (`id`))',
+  "CREATE TABLE `battle_mode_infos` (`idx` integer,`data` blob,PRIMARY KEY (`idx`))",
+  "CREATE INDEX `idx_steps_status` ON `steps`(`status`)",
+  "CREATE INDEX `idx_steps_step_type` ON `steps`(`step_type`)",
+];
+
+/** agy's step types (exa.cortex_pb.CortexStepType), each with the field of gemini_coder.Step that holds its message. */
+const KIND = {
+  USER_INPUT: { type: 14, field: 19 },
+  PLANNER_RESPONSE: { type: 15, field: 20 },
+  CHECKPOINT: { type: 23, field: 30 },
+  SYSTEM_MESSAGE: { type: 101, field: 114 },
+  GENERIC: { type: 132, field: 140 },
+} as const;
+/** CortexStepStatus DONE, and who wrote a step (CortexStepSource). */
+const DONE = 3;
+const SOURCE = { MODEL: 2, USER_EXPLICIT: 4, SYSTEM: 5 } as const;
+/** trajectory_meta of a conversation the CLI runs: CortexTrajectoryType CASCADE, CortexTrajectorySource CLI. */
+const CASCADE = 4;
+const CLI = 17;
+
+/** One step braid writes: its type, its CortexStepMetadata, and the whole gemini_coder.Step. */
+export interface AgyStep {
+  type: number;
+  metadata: Buffer;
+  step: Buffer;
+}
+
+type Block = { type?: string; text?: string; mediaType?: string; data?: string; id?: string; name?: string; arguments?: unknown };
+const blocks = (content: unknown): Block[] => (typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? (content.filter(isObject) as Block[]) : []);
+const textIn = (content: unknown, sep = "\n"): string =>
+  blocks(content)
+    .flatMap((b) => ((b.type === "text" || b.type === "resource") && b.text ? [b.text] : []))
+    .join(sep);
+const imagesIn = (content: unknown): Block[] => blocks(content).filter((b) => b.type === "image" && typeof b.data === "string" && !b.data.startsWith("braid-blob:"));
+
+/** google.protobuf.Timestamp of an ISO time. */
+function timestamp(iso: string | undefined): Message {
+  const ms = Date.parse(iso ?? "");
+  const t = Number.isFinite(ms) ? ms : Date.now();
+  return message()
+    .int(1, Math.floor(t / 1000))
+    .int(2, (t % 1000) * 1e6);
+}
+
+/** An image as exa.codeium_common_pb.Media: its type and its bytes, which agy gives its model inline. */
+const media = (image: Block): Message => message().str(1, image.mediaType).bytes(2, Buffer.from(image.data!, "base64"));
+
+/** exa.codeium_common_pb.ChatToolCall: its id, name and arguments as JSON. */
+const toolCall = (c: { id: string; name: string; args: string }): Message => message().str(1, c.id).str(2, c.name).str(3, c.args);
+
+/**
+ * agy's steps for records of any agent, as the model read them (see
+ * forModel): what agy needs to resume a conversation, which it rebuilds its
+ * model's request from. A prompt is a USER_INPUT, with its images; a note in
+ * the user's place a SYSTEM_MESSAGE, as agy writes its own; a response (the
+ * assistant messages in a row) one PLANNER_RESPONSE with its text, its
+ * reasoning and its tool calls; each result a GENERIC step naming the call it
+ * answers; a compaction's summary a CHECKPOINT, and what one replaced its
+ * messages. agy adds its own instructions, tools and notes when it resumes,
+ * and gives its model reasoning of no one's, so a response's reasoning is
+ * there for agy to show. Records of nothing a model reads (settings, an
+ * agent's own records) make no step. `of[i]` is the step record i went into,
+ * if any.
+ */
+export function agySteps(given: Rec[]): { steps: AgyStep[]; of: (number | undefined)[] } {
+  // Each batch of results in the order of its calls: agy pairs them in order, and leaves out a call whose result
+  // comes after a later call's, as another agent may have written them in the order they came back.
+  const isResult = (r: Rec | undefined) => r?.type === "message" && r.role === "tool";
+  const order = new Map<string, number>();
+  const rank = (r: Rec) => order.get(String(r.toolCallId)) ?? Number.MAX_SAFE_INTEGER;
+  const at = given.map((_, i) => i);
+  for (let i = 0; i < at.length; i++) {
+    const r = given[i]!;
+    if (r.type === "message" && r.role === "assistant") for (const b of blocks(r.content)) if (b.type === "tool_call" && b.id) order.set(b.id, order.size);
+    if (!isResult(r)) continue;
+    let j = i;
+    while (isResult(given[j + 1])) j++;
+    at.splice(i, j - i + 1, ...at.slice(i, j + 1).sort((a, b) => rank(given[a]!) - rank(given[b]!)));
+    i = j;
+  }
+  const records = at.map((i) => given[i]!);
+  const steps: AgyStep[] = [];
+  const of: (number | undefined)[] = given.map(() => undefined);
+  const calls = new Map<string, { name: string; args: string }>();
+  const add = (kind: (typeof KIND)[keyof typeof KIND], source: number, time: string | undefined, body: Message, call?: { id: string; name: string; args: string }) => {
+    const metadata = message()
+      .msg(1, timestamp(time))
+      .int(3, source)
+      .msg(4, call && toolCall(call))
+      .encode();
+    const step = message().int(1, kind.type).int(4, DONE).bytes(5, metadata).msg(kind.field, body).encode();
+    steps.push({ type: kind.type, metadata, step });
+    return steps.length - 1;
+  };
+  const prompt = (text: string, images: Block[], time: string | undefined) => {
+    if (!text && !images.length) return undefined;
+    const input = message().str(2, text);
+    if (text) input.msg(3, message().str(1, text));
+    for (const image of images) input.msg(9, media(image));
+    return add(KIND.USER_INPUT, SOURCE.USER_EXPLICIT, time, input);
+  };
+  const note = (text: string, time: string | undefined) => (text ? add(KIND.SYSTEM_MESSAGE, SOURCE.SYSTEM, time, message().str(1, text)) : undefined);
+  const response = (group: Rec[]) => {
+    const content = group.flatMap((r) => blocks(r.content));
+    const text = content.flatMap((b) => (b.type === "text" && b.text ? [b.text] : [])).join("\n\n");
+    const thinking = content.flatMap((b) => (b.type === "reasoning" && b.text ? [b.text] : [])).join("\n\n");
+    const planner = message().str(1, text).str(3, thinking).str(6, String(group[0]!.responseId ?? group[0]!.id));
+    let called = false;
+    for (const b of content) {
+      if (b.type !== "tool_call" || !b.id) continue;
+      const call = { id: b.id, name: String(b.name ?? ""), args: JSON.stringify(isObject(b.arguments) ? b.arguments : (b.arguments ?? {})) };
+      calls.set(call.id, call);
+      planner.msg(7, toolCall(call));
+      called = true;
+    }
+    return text || thinking || called ? add(KIND.PLANNER_RESPONSE, SOURCE.MODEL, group.at(-1)!.time, planner) : undefined;
+  };
+  const result = (r: Rec) => {
+    const id = String(r.toolCallId ?? "");
+    const call = calls.get(id) ?? { name: String(r.toolName ?? ""), args: "{}" };
+    // exa.cortex_pb.GenericStepResult: its text, and its images as exa.codeium_common_pb.Media.
+    const out = message().str(1, textIn(r.content));
+    for (const image of imagesIn(r.content)) out.msg(4, media(image));
+    return add(KIND.GENERIC, SOURCE.MODEL, r.time, message().msg(2, out), { id, ...call });
+  };
+  /** The messages a compaction kept in place of what came before it, as Codex's are. */
+  const replaced = (r: Rec) => {
+    let last: number | undefined;
+    for (const b of (r.replacement as { role?: string; content?: unknown; display?: boolean }[]).filter(isObject)) {
+      const body = { ...b, type: "message", id: r.id, time: r.time } as Rec;
+      last =
+        (b.role === "assistant" ? response([body]) : b.role === "user" ? (b.display === false ? note(textIn(b.content), r.time) : prompt(textIn(b.content), imagesIn(b.content), r.time)) : undefined) ??
+        last;
+    }
+    return last;
+  };
+  for (let i = 0; i < records.length; i++) {
+    const r = records[i]!;
+    if (r.type === "message" && r.role === "assistant") {
+      let j = i;
+      while (records[j + 1]?.type === "message" && records[j + 1]!.role === "assistant") j++;
+      const step = response(records.slice(i, j + 1));
+      for (let k = i; k <= j; k++) of[at[k]!] = step;
+      i = j;
+    } else if (r.type === "message" && r.role === "user") of[at[i]!] = r.display === false ? note(textIn(r.content), r.time) : prompt(textIn(r.content), imagesIn(r.content), r.time);
+    else if (r.type === "message" && r.role === "tool") of[at[i]!] = result(r);
+    else if (r.type === "compaction" && Array.isArray(r.replacement)) of[at[i]!] = replaced(r);
+    else if (r.type === "compaction" && typeof r.summary === "string" && r.summary)
+      // exa.cortex_pb.CortexStepCheckpoint: the summary agy gives its model in place of what came before, shown as the latest.
+      of[at[i]!] = add(KIND.CHECKPOINT, SOURCE.SYSTEM, r.time, message().str(5, r.summary).int(12, steps.length).bool(24, true));
+  }
+  return { steps, of };
+}
+
+/**
+ * Writes `steps` as agy's conversation `session`, run in `cwd` (in the git
+ * checkout `root`, if any), and returns how many steps it holds. The database
+ * is written under a temporary name, so agy never sees half of one, and is
+ * private, as agy keeps its own. agy needs the steps alone to resume it: the
+ * rows it keeps per model call and per turn, and its index of conversations,
+ * it adds to as the conversation goes on.
+ */
+export function writeConversation(session: string, steps: AgyStep[], cwd: string, root?: string): number {
+  const { DatabaseSync } = sqlite();
+  const to = agyDb(session);
+  mkdirSync(dirname(to), { recursive: true });
+  const tmp = `${to}.${process.pid}.tmp`;
+  rmSync(tmp, { force: true });
+  // exa.cortex_pb.CortexTrajectoryMetadata: the workspace (CortexWorkspaceMetadata), when it began, the conversation it is.
+  const uri = pathToFileURL(cwd).href;
+  const workspace = message()
+    .str(1, uri)
+    .str(2, root && pathToFileURL(root).href);
+  const meta = message()
+    .msg(1, workspace)
+    .msg(2, timestamp(undefined))
+    .str(6, session)
+    .str(7, uri)
+    .encode();
+  const db = new DatabaseSync(tmp);
+  try {
+    db.exec("PRAGMA page_size = 32768");
+    for (const sql of SCHEMA) db.exec(sql);
+    db.exec("PRAGMA user_version = 1");
+    db.exec("BEGIN");
+    db.prepare("INSERT INTO trajectory_meta VALUES (?, ?, ?, ?)").run(randomUUID(), session, CASCADE, CLI);
+    db.prepare("INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?)").run(meta);
+    const insert = db.prepare("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)");
+    steps.forEach((s, i) => insert.run(i, s.type, DONE, s.metadata, s.step));
+    db.exec("COMMIT");
+  } finally {
+    db.close();
+  }
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, to);
+  return steps.length;
 }

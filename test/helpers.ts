@@ -278,3 +278,40 @@ export function agyIndex(home: string, conversations: [id: string, workspace: st
   for (const [id, workspace] of conversations) db.prepare("INSERT INTO conversation_summaries (conversation_id, workspace_uris) VALUES (?, ?)").run(id, JSON.stringify([pathToFileURL(workspace).href]));
   db.close();
 }
+
+/** A protobuf message's fields by number, in order: varints as numbers, the rest as bytes (read again for a nested message). */
+export function protobuf(buf: Uint8Array): Map<number, (number | Buffer)[]> {
+  const out = new Map<number, (number | Buffer)[]>();
+  const b = Buffer.from(buf);
+  let i = 0;
+  const varint = () => {
+    let v = 0;
+    let scale = 1;
+    for (;;) {
+      const c = b[i++]!;
+      v += (c & 0x7f) * scale;
+      scale *= 0x80;
+      if (!(c & 0x80)) return v;
+    }
+  };
+  while (i < b.length) {
+    const tag = varint();
+    const [field, wire] = [Math.floor(tag / 8), tag % 8];
+    let value: number | Buffer;
+    if (wire === 0) value = varint();
+    else if (wire === 2) {
+      const n = varint();
+      value = b.subarray(i, i + n);
+      i += n;
+    } else throw new Error(`protobuf: wire type ${wire} is not one braid writes`);
+    out.set(field, [...(out.get(field) ?? []), value]);
+  }
+  return out;
+}
+
+/** The field at a path of field numbers in a protobuf message, as text: [19, 2] is a step's prompt. */
+export function field(buf: Uint8Array, path: number[]): string | undefined {
+  let at: number | Buffer | undefined = Buffer.from(buf);
+  for (const n of path) at = at instanceof Buffer ? protobuf(at).get(n)?.[0] : undefined;
+  return at instanceof Buffer ? at.toString("utf8") : at === undefined ? undefined : String(at);
+}

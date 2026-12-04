@@ -23,6 +23,13 @@
 // command that ran elsewhere, \uXXXX text, without the fields it added to the
 // call when it saved it).
 //
+// With --to antigravity, braid writes the fork as an Antigravity CLI
+// conversation, agy resumes it against a local server standing in for the
+// Gemini API (agy's modelProvider "gemini", with GOOGLE_GEMINI_BASE_URL), and
+// the conversation is compared the same way: agy wraps a prompt in
+// <USER_REQUEST> with notes of its own after it, and adds notes as system
+// messages, which are left out.
+//
 // A Codex rollout given (rollout-…-<id>.jsonl) goes the other way: braid saves
 // it, Codex resumes the original, Claude Code resumes the fork braid writes
 // for it, and the conversation is compared the same way. With --to codex, a
@@ -30,8 +37,9 @@
 // compared byte for byte, input and tools, but for the ids Codex gives the
 // messages it adds to each request, which it derives from the session's id.
 //
-// Usage: node scripts/resume-check.mjs [--to codex] <transcript.jsonl>...
-// Needs `claude` on PATH (and `codex`, or CODEX=<path>, for --to codex and for rollouts), and dist/braid.mjs built (npm run build).
+// Usage: node scripts/resume-check.mjs [--to codex|antigravity] <transcript.jsonl>...
+// Needs `claude` on PATH (and `codex`, or CODEX=<path>, for --to codex and for rollouts; `agy`, or AGY=<path>, for
+// --to antigravity), Node 22.13 or later for agy's SQLite, and dist/braid.mjs built (npm run build).
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -43,8 +51,8 @@ const BRAID = resolve(dirname(fileURLToPath(import.meta.url)), "..", "dist", "br
 const argv = process.argv.slice(2);
 const to = argv[0] === "--to" ? argv[1] : "claude-code";
 const files = argv[0] === "--to" ? argv.slice(2) : argv;
-if (!files.length || !["claude-code", "codex"].includes(to)) {
-  console.error("usage: node scripts/resume-check.mjs [--to codex] <transcript.jsonl>...");
+if (!files.length || !["claude-code", "codex", "antigravity"].includes(to)) {
+  console.error("usage: node scripts/resume-check.mjs [--to codex|antigravity] <transcript.jsonl>...");
   process.exit(2);
 }
 
@@ -124,6 +132,35 @@ async function codexRequest(home, cwd, session, provider = "check") {
   return requests.find((r) => Array.isArray(r.input) && r.input.length);
 }
 
+/**
+ * Resumes a conversation with Antigravity CLI, under `home`, against a local server standing in for the Gemini API,
+ * and returns the first request it makes to the model. agy runs on a Gemini API key there, with modelProvider
+ * "gemini", in a workspace it trusts.
+ */
+async function agyRequest(home, cwd, session) {
+  const requests = [];
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8");
+      if (/:(stream)?[gG]enerateContent/.test(req.url ?? "") && body) requests.push(JSON.parse(body));
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { code: 400, message: "recorded by braid resume-check", status: "INVALID_ARGUMENT" } }));
+    });
+  });
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  const dir = join(home, ".gemini", "antigravity-cli");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ trustedWorkspaces: [cwd], modelProvider: "gemini" }));
+  const env = { ...process.env, HOME: home, GEMINI_API_KEY: "resume-check", GOOGLE_GEMINI_BASE_URL: `http://127.0.0.1:${server.address().port}` };
+  for (const k of ["GOOGLE_API_KEY", "AGY_ADC_AUTH", "GOOGLE_APPLICATION_CREDENTIALS"]) delete env[k];
+  const args = ["--conversation", session, "-p", PROMPT, "--settings", JSON.stringify({ modelProvider: "gemini" }), "--print-timeout", "120s"];
+  await new Promise((ok) => spawn(process.env.AGY || "agy", args, { cwd, env, stdio: ["ignore", "ignore", "ignore"] }).on("exit", ok));
+  server.close();
+  return requests.find((r) => Array.isArray(r.contents) && r.contents.length);
+}
+
 const text = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((b) => (typeof b?.text === "string" ? b.text : b?.type === "image" || b?.type === "input_image" ? "[image]" : "")).join("\n") : "").trim();
 // Tool arguments with their keys in order, each agent writing them in its own.
 // Claude Code sends some characters in tool arguments as \\uXXXX text.
@@ -164,8 +201,9 @@ function fromClaude(req) {
       if (b.type === "image") return [`${m.role}: [image]`];
       if (b.type === "tool_use") return [`call ${b.id} ${b.name} ${args(b.input)}`];
       if (b.type === "tool_result") {
-        // Claude Code fills in a result that was never recorded, and one that named tools it no longer has.
-        const t = text(b.content);
+        // Claude Code fills in a result that was never recorded, and one that named tools it no longer has; it adds
+        // its own reminders to a result's text.
+        const t = text(b.content).replace(/(\n*<system-reminder>[\s\S]*?<\/system-reminder>)+$/, "").trim();
         return [`result ${b.tool_use_id}: ${t.startsWith("[Tool call interrupted:") ? UNRECORDED : t === "[Tool references removed - tools no longer available]" ? "" : t}`];
       }
       return [];
@@ -209,6 +247,54 @@ function fromCodex(req, rollout, prompt) {
   });
 }
 
+/**
+ * The conversation in a Gemini request agy made, the same way. agy sends a prompt in <USER_REQUEST>, with its own
+ * notes after it (the time, a setting changed), and a note as a system message; of those, a message from another
+ * session or a notice that a task finished counts as said to the user, as in Claude Code's.
+ */
+const SYSTEM = /^The following is a <SYSTEM_MESSAGE> not actually sent by the user\.[^\n]*\n+<SYSTEM_MESSAGE>\n([\s\S]*?)\n<\/SYSTEM_MESSAGE>$/;
+// The notes agy writes itself: a notice from its own messaging, and a reminder to its model.
+const AGY_OWN = /^(\[Message\] timestamp=\S+ sender=system |Reminder: work efficiently\.)/;
+/** A note in a system message, as said to the user, as Claude Code sends a note; agy's own are left out. */
+const agyNote = (t) => {
+  const s = t.trim();
+  if (AGY_OWN.test(s) || note(s) || !s) return [];
+  return [`user: ${peer(s) ?? typed(s)}`];
+};
+
+function fromGemini(req) {
+  return req.contents.flatMap((c) =>
+    c.parts.flatMap((p) => {
+      if (typeof p.text === "string") {
+        const t = p.text.trim();
+        if (p.thought || !t) return [];
+        if (c.role === "model") return [`assistant: ${t}`];
+        const system = SYSTEM.exec(t);
+        if (system) return agyNote(system[1]);
+        // A compaction's summary, in agy's frame.
+        const summary = /^<CONTEXT_SUMMARY>[\s\S]*?\n# Previous Session Summary:\n([\s\S]*?)\n+# Conversation Logs\n[\s\S]*<\/CONTEXT_SUMMARY>$/.exec(t)?.[1];
+        if (summary) return [`user: ${summary.trim()}`];
+        const said = (/^<USER_REQUEST>\n([\s\S]*?)\n<\/USER_REQUEST>/.exec(t)?.[1] ?? t).trim();
+        if (peer(said)) return [`user: ${peer(said)}`];
+        return note(said) || !said ? [] : [`user: ${typed(said)}`];
+      }
+      if (p.inlineData) return [`${c.role === "model" ? "assistant" : "user"}: [image]`];
+      if (p.functionCall) return [`call ${p.functionCall.id} ${p.functionCall.name} ${args(p.functionCall.args)}`];
+      if (p.functionResponse) {
+        const r = p.functionResponse.response ?? {};
+        const out = typeof r.output === "string" ? r.output : (r.error ?? JSON.stringify(r));
+        // agy adds a note that came after a result to the result's text, and sends its images as parts of it.
+        const at = out.search(/\n*The following is a <SYSTEM_MESSAGE>/);
+        const own = at < 0 ? out : out.slice(0, at);
+        const notes = at < 0 ? [] : [...out.slice(at).matchAll(new RegExp(SYSTEM.source.slice(1, -1), "g"))].flatMap((m) => agyNote(m[1]));
+        const images = (p.functionResponse.parts ?? []).filter((x) => x.inlineData).map(() => "[image]");
+        return [`result ${p.functionResponse.id}: ${[own.trim(), ...images].filter(Boolean).join("\n")}`, ...notes];
+      }
+      return [];
+    }),
+  );
+}
+
 // Codex's context for its own model: its instructions as developer messages, the environment and AGENTS.md.
 const codexContext = (p) => p.role === "developer" || p.role === "system" || /^\s*(<environment_context>|<user_instructions>|# AGENTS\.md instructions for )/.test(text(p.content));
 
@@ -227,7 +313,11 @@ const added = (sent, called) => {
   const [a, b] = [JSON.parse(x[2]), JSON.parse(y[2])];
   return Object.keys(a).every((k) => JSON.stringify(a[k]) === JSON.stringify(b[k]));
 };
-const same = (x, y) => x === y || shortened(x, y) || unmoved(x) === y || added(x, y) || added(unmoved(x), y);
+// Claude Code sends some calls' text with spaces at the ends of lines its transcript does not hold, as an Edit's.
+const unspaced = (l) =>
+  l.startsWith("call ") ? l.replace(/^(call \S+ \S+ )(\{[\s\S]*\})$/, (_, head, json) => head + JSON.stringify(JSON.parse(json), (_k, v) => (typeof v === "string" ? v.replace(/[ \t]+(?=\n|$)/g, "") : v))) : l;
+const sameAs = (x, y) => x === y || shortened(x, y) || unmoved(x) === y || added(x, y) || added(unmoved(x), y);
+const same = (x, y) => sameAs(x, y) || sameAs(unspaced(x), unspaced(y));
 
 // Codex compacts a session it resumes before the next turn when its last recorded usage is near the model's limit:
 // its first request then asks for a summary of the conversation, in place of the prompt.
@@ -238,22 +328,52 @@ const COMPACTING = /^user: You are performing a CONTEXT CHECKPOINT COMPACTION/;
  * input, up to the prompt that resumed it.
  */
 const conversationOf = (req, rollout) => {
-  const items = req.messages ? fromClaude(req) : fromCodex(req, rollout, PROMPT);
+  const items = req.messages ? fromClaude(req) : req.contents ? fromGemini(req) : fromCodex(req, rollout, PROMPT);
   const last = items.at(-1);
   return last === `user: ${PROMPT}` || COMPACTING.test(last ?? "") ? items.slice(0, -1) : items;
 };
 
+/** Each run of results in the order of the calls they answer. */
+function inCallOrder(items) {
+  const called = new Map();
+  const rank = (l) => called.get(/^result (\S+):/.exec(l)?.[1]) ?? Infinity;
+  const out = [];
+  for (let i = 0; i < items.length; i++) {
+    const call = /^call (\S+) /.exec(items[i])?.[1];
+    if (call) called.set(call, called.size);
+    if (!items[i].startsWith("result ")) {
+      out.push(items[i]);
+      continue;
+    }
+    let j = i;
+    while (items[j + 1]?.startsWith("result ")) j++;
+    out.push(...items.slice(i, j + 1).sort((p, q) => rank(p) - rank(q)));
+    i = j;
+  }
+  return out;
+}
+
 /** Compares the conversation of two requests, `a` resuming the original and `b` the fork, with the rollout each Codex one read. */
 function compareConversation(a, b, rollouts) {
   const recorded = (l) => !l.endsWith(`: ${UNRECORDED}`);
-  const x = conversationOf(a, rollouts.a).filter(recorded);
-  const y = conversationOf(b, rollouts.b).filter(recorded);
+  // agy takes a batch's results in the order of its calls, which braid writes them in for it.
+  const order = b.contents ? inCallOrder : (items) => items;
+  const x = order(conversationOf(a, rollouts.a).filter(recorded));
+  const y = order(conversationOf(b, rollouts.b).filter(recorded));
   // Claude Code is the one that sends a call otherwise: unmoved and added apply to its side.
   const match = (l, m) => (a.messages ? same(l, m) : same(m, l));
   const at = x.findIndex((l, i) => y[i] === undefined || !match(l, y[i]));
   if (at < 0 && x.length === y.length) return { ok: true, text: `conversation: the same (${x.length} items: ${x.filter((l) => l.startsWith("call ")).length} tool calls)` };
+  // agy leaves the oldest steps of a long conversation out of its request, to fit its model's context, and starts
+  // what it sends with a "Continue" of its own: the rest is the end of the conversation.
+  if (b.contents && y[0] === "user: Continue" && x[0] !== y[0]) {
+    const rest = y.slice(1);
+    const from = x.length - rest.length;
+    if (from > 0 && rest.length && rest.every((m, i) => match(x[from + i], m)))
+      return { ok: true, text: `conversation: the same, its last ${rest.length} of ${x.length} items (${rest.filter((l) => l.startsWith("call ")).length} tool calls): agy left the oldest out to fit its model's context` };
+  }
   const i = at < 0 ? Math.min(x.length, y.length) : at;
-  const [na, nb] = [a, b].map((r) => (r.messages ? "claude" : "codex "));
+  const [na, nb] = [a, b].map((r) => (r.messages ? "claude" : r.contents ? "agy   " : "codex "));
   return { ok: false, text: `conversation: ${x.length} items in the original's request, ${y.length} in the fork's; they differ at item ${i + 1}\n      ${na} …${(x[i] ?? "(none)").slice(0, 200)}\n      ${nb} …${(y[i] ?? "(none)").slice(0, 200)}` };
 }
 
@@ -310,14 +430,15 @@ for (const file of files) {
     console.log(verified.stdout.trimEnd().replace(/^/gm, "  "));
     // Without the transcript, braid writes the fork from the store alone.
     writeFileSync(saved, "");
-    const fork = /(?:--resume|codex resume) (\S+)/.exec(braid("fork", session, "--cwd", cwd, "--to", to).stdout)?.[1];
-    if (!fork) throw new Error("braid fork wrote no session");
+    const forked = braid("fork", session, "--cwd", cwd, "--to", to);
+    const fork = /(?:--resume|codex resume|agy --conversation) (\S+)/.exec(forked.stdout)?.[1];
+    if (!fork) throw new Error(`braid fork wrote no session${forked.stderr ? `: ${forked.stderr.trim()}` : ""}`);
     // Each rollout as Codex reads it, before it resumes it and adds its own lines.
     const lines = (f) => readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
     const rolloutFile = to === "codex" ? readdirSync(join(codexHome, "sessions"), { recursive: true }).find((f) => String(f).endsWith(`${fork}.jsonl`)) : undefined;
     const rollouts = { a: fromCodexSession ? lines(original) : [], b: rolloutFile ? lines(join(codexHome, "sessions", String(rolloutFile))) : [] };
     const provider = (rollout) => rollout.find((l) => l.type === "session_meta")?.payload?.model_provider;
-    const resume = (agent, id, rollout) => (agent === "codex" ? codexRequest(codexHome, cwd, id, provider(rollout)) : resumeRequest(config, cwd, id));
+    const resume = (agent, id, rollout) => (agent === "codex" ? codexRequest(codexHome, cwd, id, provider(rollout)) : agent === "antigravity" ? agyRequest(home, cwd, id) : resumeRequest(config, cwd, id));
     const a = await resume(fromCodexSession ? "codex" : "claude-code", session, rollouts.a);
     const b = await resume(to, fork, rollouts.b);
     if (!a || !b) throw new Error(`${a ? to : fromCodexSession ? "codex" : "claude-code"} made no request for the ${a ? "fork" : "original"}`);
@@ -326,10 +447,10 @@ for (const file of files) {
       for (const [name, req] of [["original", a], ["fork", b], ["rollout", rollouts.a.length ? rollouts.a : rollouts.b]]) writeFileSync(join(process.env.RESUME_CHECK_KEEP, `${session}.${name}.json`), JSON.stringify(req));
     }
     // Within one agent, the requests are compared byte for byte; across two, the conversation in them.
-    const across = fromCodexSession !== (to === "codex");
+    const across = (fromCodexSession ? "codex" : "claude-code") !== to;
     const results = across ? [compareConversation(a, b, rollouts)] : fromCodexSession ? compare(madeIds(a, rollouts.a), madeIds(b, rollouts.b), ["input", "tools"]) : compare(a, b);
-    const size = (r) => (r.messages ? `${r.messages.length} messages` : `${r.input.length} items`);
-    const who = (agent) => (agent === "codex" ? "Codex" : "Claude Code");
+    const size = (r) => (r.messages ? `${r.messages.length} messages` : r.contents ? `${r.contents.length} contents` : `${r.input.length} items`);
+    const who = (agent) => (agent === "codex" ? "Codex" : agent === "antigravity" ? "Antigravity CLI" : "Claude Code");
     console.log(`  ${who(fromCodexSession ? "codex" : "claude-code")} resumes the original with ${size(a)}, ${who(to)} the fork with ${size(b)}:`);
     for (const r of results) console.log(`    ${r.ok ? "✓" : "✗"} ${r.text}`);
     if (verified.status !== 0 || results.some((r) => !r.ok)) failed++;

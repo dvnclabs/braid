@@ -3,7 +3,8 @@ import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, stat
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fromAgy } from "../src/antigravity.ts";
+import { agySteps, fromAgy } from "../src/antigravity.ts";
+import { message } from "../src/protobuf.ts";
 import { randomBytes } from "node:crypto";
 import { adopt, keepIn, nameOnly, stash, unstash, unstashText } from "../src/blobs.ts";
 import { about, ago, isPrompt, parseJsonl, printable, promptLine, slim, type Rec } from "../src/records.ts";
@@ -14,7 +15,7 @@ import { recordSession } from "../src/registry.ts";
 import { spawnSync } from "node:child_process";
 import { colors, render, type Status } from "../src/status.ts";
 import { intact, readWindow, START } from "../src/transcript.ts";
-import { Transcript } from "./helpers.ts";
+import { field, protobuf, Transcript } from "./helpers.ts";
 
 
 test("redaction catches credentials and leaves code alone", () => {
@@ -303,4 +304,37 @@ test("a lean read keeps what braid reads of each line: the same turns, prompts, 
   assert.deepEqual(lean.map(isPrompt), records.map(isPrompt));
   assert.deepEqual(about(lean), about(records));
   assert.ok(JSON.stringify(lean).length < JSON.stringify(records).length, "and smaller");
+});
+
+test("protobuf: varints past 32 bits, strings, bytes and nested messages, with fields at their defaults left out", () => {
+  const ts = 1795821293;
+  const m = message().int(1, 0).int(2, ts).int(3, 2 ** 40).str(4, "").str(5, "héllo").bool(6, false).bool(7, true).bytes(8, Buffer.from([0, 255])).msg(9, message().str(1, "in"));
+  const fields = protobuf(m.encode());
+  assert.deepEqual([...fields.keys()], [2, 3, 5, 7, 8, 9]);
+  assert.deepEqual([fields.get(2), fields.get(3), fields.get(7)], [[ts], [2 ** 40], [1]]);
+  assert.equal(field(m.encode(), [5]), "héllo");
+  assert.deepEqual([...(fields.get(8)![0] as Buffer)], [0, 255]);
+  assert.equal(field(m.encode(), [9, 1]), "in");
+  assert.throws(() => message().int(1, -1), /not an integer braid writes/);
+});
+
+test("agySteps: a step per message, a response's records one step, results in the order of their calls, nothing for records no model reads", () => {
+  const at = (n: number) => `2026-11-28T10:00:0${n}Z`;
+  const records: Rec[] = [
+    { type: "message", id: "u", parentId: null, time: at(0), role: "user", content: "Go." },
+    { type: "message", id: "a1", parentId: "u", time: at(1), role: "assistant", content: [{ type: "text", text: "Both." }] },
+    { type: "message", id: "a2", parentId: "a1", time: at(1), role: "assistant", content: [{ type: "tool_call", id: "c1", name: "Read", arguments: { path: "a" } }, { type: "tool_call", id: "c2", name: "Bash", arguments: { command: "ls" } }] },
+    { type: "message", id: "r2", parentId: "a2", time: at(2), role: "tool", toolCallId: "c2", content: "a" },
+    { type: "message", id: "r1", parentId: "r2", time: at(2), role: "tool", toolCallId: "c1", content: [{ type: "text", text: "1" }] },
+    { type: "custom", id: "x", parentId: "r1", time: at(3), namespace: "claude-code", name: "attachment:file" },
+    { type: "message", id: "n", parentId: "x", time: at(3), role: "user", content: "<task-notification>done</task-notification>", display: false },
+    { type: "compaction", id: "k", parentId: "n", time: at(4), strategy: "summary", summary: "We read two files.", firstKeptId: null },
+  ] as Rec[];
+  const { steps, of } = agySteps(records);
+  assert.deepEqual(steps.map((s) => s.type), [14, 15, 132, 132, 101, 23]);
+  assert.deepEqual(of, [0, 1, 1, 3, 2, undefined, 4, 5]);
+  assert.deepEqual([2, 3].map((i) => [field(steps[i]!.step, [5, 4, 1]), field(steps[i]!.step, [5, 4, 2]), field(steps[i]!.step, [140, 2, 1])]), [["c1", "Read", "1"], ["c2", "Bash", "a"]]);
+  assert.equal(field(steps[1]!.step, [5, 1, 1]), String(Date.parse(at(1)) / 1000), "each step keeps its time, which agy tells its model");
+  assert.equal(field(steps[4]!.step, [114, 1]), "<task-notification>done</task-notification>");
+  assert.equal(field(steps[5]!.step, [30, 5]), "We read two files.");
 });

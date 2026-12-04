@@ -7,9 +7,10 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realp
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { gunzipSync as gunzip, gzipSync as gzip } from "node:zlib";
 import { codex } from "@leostera/atxf/codex";
-import { agyDb, agyHome, agyIndex, agyLines, braid, clone, must, Rollout, run, sandbox, saved, Transcript } from "./helpers.ts";
+import { agyDb, agyHome, agyIndex, agyLines, braid, clone, field, must, protobuf, Rollout, run, sandbox, saved, Transcript } from "./helpers.ts";
 
 const ALICE = "5b0e2c1a-7f3d-4c2e-9a61-0d8e4b2f6c13";
 const BOB = "01a1bc3e-e950-7c4b-9e7a-62f0e9a7c418";
@@ -1248,7 +1249,7 @@ test("Antigravity CLI sessions save as they happen, from braid's hooks in agy, w
   assert.equal(v.stdout, "braid verify bd5d712a.1: ok\n  ✓ saved: 4 records of the transcript\n  ✓ file: 5 records, each with its parent\n");
 });
 
-test("an Antigravity CLI session from before braid is found in agy's index; it forks into Claude Code and Codex, and into agy as a copy of its conversation up to the turn; other sessions do not fork into agy", () => {
+test("an Antigravity CLI session from before braid is found in agy's index; it forks into Claude Code and Codex, and into agy as a copy of its conversation up to the turn", () => {
   const s = sandbox();
   const repo = realpathSync(clone(s, "quinn", "quinn@example.com"));
   must(s.env, repo, "git", ["commit", "--quiet", "--allow-empty", "-m", "initial"]);
@@ -1360,18 +1361,82 @@ test("an Antigravity CLI session from before braid is found in agy's index; it f
   assert.match(braid(s.env, repo, ["fork", "128db661.2", "--to", "agy", "--cwd", repo]).stdout, new RegExp(`^braid: the conversation up to 128db661\\.2 is already an Antigravity CLI session, from an earlier fork\\.[\\s\\S]*&& agy --conversation ${fork}\\n`));
   const prompted = /agy --conversation (\S+) -i 'Delete it again\.'\n$/.exec(braid(s.env, repo, ["fork", "128db661.2", "--to", "agy", "--cwd", repo, "Delete it again."]).stdout);
   assert.ok(prompted && prompted[1] !== fork);
+});
 
-  // Another agent's session does not fork into agy, which resumes only what it wrote itself.
+test("a Claude Code session forks into Antigravity CLI as steps braid writes, a step per message, which agy resumes; what agy adds saves to the fork", () => {
+  const s = sandbox();
+  const repo = realpathSync(clone(s, "quinn", "quinn@example.com"));
+  must(s.env, repo, "git", ["commit", "--quiet", "--allow-empty", "-m", "initial"]);
+  const home = s.env.HOME!;
   const t = new Transcript(s.root, ALICE, repo);
   t.user("Plan the cache.");
+  // One response, a block per line: its text, then two parallel calls, whose results came back in the other order.
+  const response = (content: object[], extra: object = {}) => t.add("assistant", { id: "msg_batch", type: "message", role: "assistant", model: "claude-sonnet-5-5", content, ...extra });
+  response([{ type: "text", text: "Reading both." }]);
+  response([{ type: "tool_use", id: "toolu_a", name: "Read", input: { file_path: `${repo}/a.ts` } }]);
+  response([{ type: "tool_use", id: "toolu_b", name: "Bash", input: { command: "ls" } }], { stop_reason: "tool_use" });
+  t.add("user", { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_b", content: "a.ts" }] });
+  t.add("user", { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_a", content: "export const a = 1;" }] });
   t.assistant("An LRU.");
+  t.user("Go on.");
+  // What Claude Code writes in the model's place when a request fails, which its model never reads.
+  t.add("assistant", { id: "msg_failed", type: "message", role: "assistant", model: "<synthetic>", content: [{ type: "text", text: "Login expired · Please run /login" }] }, { isApiErrorMessage: true, error: "authentication_failed" });
+  const png = randomBytes(64).toString("base64");
+  t.add("user", { role: "user", content: [{ type: "text", text: "And this diagram?" }, { type: "image", source: { type: "base64", media_type: "image/png", data: png } }] });
+  t.assistant("A ring buffer.");
   braid(s.env, repo, ["hook", "stop"], JSON.stringify({ session_id: ALICE, transcript_path: t.path, cwd: repo }));
-  const foreign = braid(s.env, repo, ["fork", "5b0e2c1a", "--to", "antigravity"]);
-  assert.equal(foreign.status, 1);
-  assert.equal(
-    foreign.stderr,
-    "braid: a fork into Antigravity CLI must be a conversation agy wrote, and this one holds records of claude-code: agy resumes from a store of its own, protobuf steps in SQLite that Google does not document, which braid can copy but not yet write. Forking other agents' sessions into agy is planned.\n",
+
+  const out = braid(s.env, repo, ["fork", "5b0e2c1a", "--to", "antigravity", "--cwd", repo]);
+  assert.equal(out.status, 0, out.stderr);
+  const fork = /&& agy --conversation (\S+)\n$/.exec(out.stdout)![1]!;
+  assert.match(out.stdout, /^braid: wrote 5b0e2c1a\.3 as a new Antigravity CLI session\./);
+  const file = join(agyHome(home), "conversations", `${fork}.db`);
+  assert.equal(statSync(file).mode & 0o777, 0o600, "private, as agy keeps its own");
+  const db = new DatabaseSync(file, { readOnly: true });
+  // agy reads a conversation from a database at user_version 1, and finds it by its id.
+  assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 1);
+  assert.deepEqual({ ...db.prepare("SELECT cascade_id, trajectory_type, source FROM trajectory_meta").get() }, { cascade_id: fork, trajectory_type: 4, source: 17 });
+  assert.equal(field(db.prepare("SELECT data FROM trajectory_metadata_blob").get()!.data as Uint8Array, [1, 1]), pathToFileURL(repo).href, "the workspace it runs in");
+  const steps = db.prepare("SELECT step_type AS type, step_payload AS step FROM steps ORDER BY idx").all() as { type: number; step: Uint8Array }[];
+  db.close();
+  // A prompt, the response with its calls, their results in the order of the calls, the answer; the failed request left out.
+  assert.deepEqual(
+    steps.map((x) => x.type),
+    [14, 15, 132, 132, 15, 14, 14, 15],
   );
+  const step = (i: number) => steps[i]!.step;
+  assert.equal(field(step(0), [19, 2]), "Plan the cache.");
+  assert.equal(field(step(1), [20, 1]), "Reading both.");
+  const calls = protobuf(protobuf(step(1)).get(20)![0] as Buffer).get(7)!.map((c) => [field(c as Buffer, [1]), field(c as Buffer, [2]), field(c as Buffer, [3])]);
+  assert.deepEqual(calls, [
+    ["toolu_a", "Read", JSON.stringify({ file_path: `${repo}/a.ts` })],
+    ["toolu_b", "Bash", JSON.stringify({ command: "ls" })],
+  ]);
+  assert.deepEqual([2, 3].map((i) => [field(step(i), [5, 4, 1]), field(step(i), [140, 2, 1])]), [["toolu_a", "export const a = 1;"], ["toolu_b", "a.ts"]], "each result names the call it answers");
+  assert.equal(field(step(4), [20, 1]), "An LRU.");
+  assert.equal(field(step(6), [19, 2]), "And this diagram?");
+  assert.equal(field(step(6), [19, 9, 1]), "image/png");
+  assert.equal(Buffer.from(protobuf(protobuf(protobuf(step(6)).get(19)![0] as Buffer).get(9)![0] as Buffer).get(2)![0] as Buffer).toString("base64"), png, "the image goes to agy whole");
+  assert.ok(!steps.some((x) => Buffer.from(x.step).includes("private reasoning")), "Claude's reasoning stays with Anthropic");
+
+  // agy writes the fork's transcript from the step after the last braid wrote, so braid's file of it starts with the history.
+  const f = fork.slice(0, 8);
+  const named = (o: string) => o.split("\n").filter(Boolean).map((l) => l.replace(/ +/g, " "));
+  assert.deepEqual(named(braid(s.env, repo, ["log", fork]).stdout), [`${f}.1 Plan the cache. (2 tool calls)`, `${f}.2 Go on.`, `${f}.3 And this diagram?`]);
+  const forkTranscript = agyLines(home, fork, [
+    JSON.stringify({ step_index: 8, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-11-28T10:00:00Z", content: "<USER_REQUEST>\nNow write it.\n</USER_REQUEST>" }),
+    JSON.stringify({ step_index: 9, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-11-28T10:00:01Z", model: "gemini-4-hydrogen-high", content: "Written." }),
+  ]);
+  braid(s.env, repo, ["hook", "stop", "--agent", "antigravity"], JSON.stringify({ conversationId: fork, transcriptPath: forkTranscript, cwd: repo, hookEventName: "Stop", fullyIdle: false }));
+  assert.deepEqual(named(braid(s.env, repo, ["log", fork]).stdout).at(-1), `${f}.4 Now write it.`);
+  // The history is named after agy's steps, the records of one step before its last after their place in it.
+  const history = saved(repo, fork).flatMap((r) => (r.id.startsWith("agy-") ? [r.id] : []));
+  assert.deepEqual(history.slice(0, 5), [`agy-0@${f}`, `agy-1.0@${f}`, `agy-1.1@${f}`, `agy-1@${f}`, `agy-2@${f}`]);
+  assert.deepEqual(history.slice(-3), [`agy-7@${f}`, `agy-8@${f}`, `agy-9@${f}`]);
+  assert.match(braid(s.env, repo, ["status", "--session", fork]).stdout, /\n {2}a fork of 5b0e2c1a\.3\n/);
+  assert.match(braid(s.env, repo, ["verify", "--session", fork]).stdout, new RegExp(`^braid verify ${f}\\.4: ok\\n[\\s\\S]*✓ file: 13 records, each with its parent\\n$`));
+  // Asked for again, the fork is the same conversation.
+  assert.match(braid(s.env, repo, ["fork", "5b0e2c1a", "--to", "agy", "--cwd", repo]).stdout, new RegExp(`is already an Antigravity CLI session, from an earlier fork\\.[\\s\\S]*&& agy --conversation ${fork}\\n`));
 });
 
 test("braid create builds an agent from the project's conversations: a session braid writes, which braid fork starts as a fresh copy with its kickoff; building it again adds turns", () => {

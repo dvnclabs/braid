@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>braid: efficient session manager</title>
-<meta name="description" content="braid saves every Claude Code and Codex session as it happens, in the project it runs in. Go back to any turn and continue it in either agent.">
+<meta name="description" content="braid saves every Claude Code, Codex and Antigravity CLI session as it happens, in the project it runs in. Go back to any turn and continue it in any of them.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
 <style>
@@ -170,9 +170,9 @@
 
   <main>
     <section class="hero">
-      <p class="tag">v0.4 · for Claude Code and Codex</p>
+      <p class="tag">v0.7 · for Claude Code, Codex and Antigravity CLI</p>
       <h1>Every coding-agent session, <span>saved in your project</span> as it happens.</h1>
-      <p class="lede">braid keeps each project&#8217;s agent conversations in its own <code>.braid</code> folder, as plain files you can read and search. Go back to any turn, and continue it in Claude Code or Codex.</p>
+      <p class="lede">braid keeps each project&#8217;s agent conversations in its own <code>.braid</code> folder, as plain files you can read and search. Go back to any turn, and continue it in Claude Code, Codex or Antigravity CLI.</p>
 
       <div class="term">
         <div class="term-head"><span>In Claude Code</span><button class="copy" data-copy="install" type="button">Copy</button></div>
@@ -189,8 +189,8 @@
         <p>Every turn has a name, like <code>5b0e2c1a.12</code>. <code>braid log</code> lists them with what each did, and <code>/braid:fork .12</code> gives you the command to continue from that turn in a new window.</p>
       </article>
       <article class="feature" style="--dot: var(--violet)">
-        <h2>Claude Code and Codex</h2>
-        <p>A saved session continues in either agent. <code>braid fork --to codex</code> writes it as a Codex session, and <code>--to claude-code</code> goes the other way. Each agent gets the conversation the other's model read.</p>
+        <h2>Claude Code, Codex and Antigravity CLI</h2>
+        <p>A saved session continues in any of the three. <code>braid fork --to codex</code> writes it as a Codex session, <code>--to agy</code> as an Antigravity CLI conversation, and <code>--to claude-code</code> as a Claude Code session. Each agent gets the conversation the other's model read.</p>
       </article>
       <article class="feature" style="--dot: var(--teal)">
         <h2>In your project</h2>
@@ -223,7 +223,7 @@ braid verify 9e36aa15.41: ok
 
 <footer>
   <div class="wrap">
-    <span>braid v0.4 · MIT license</span>
+    <span>braid v0.7 · MIT license</span>
     <nav>
       <a href="https://github.com/dvnclabs/braid#readme">README</a>
       <a href="https://github.com/dvnclabs/braid/blob/main/docs/design.md">Design</a>

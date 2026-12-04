@@ -2,15 +2,16 @@
 
 // src/cli.ts
 import { spawn as spawn2, spawnSync as spawnSync3 } from "node:child_process";
-import { appendFileSync as appendFileSync3, existsSync as existsSync17, mkdirSync as mkdirSync8, readFileSync as readFileSync10, statSync as statSync7 } from "node:fs";
+import { appendFileSync as appendFileSync3, existsSync as existsSync17, mkdirSync as mkdirSync9, readFileSync as readFileSync10, statSync as statSync7 } from "node:fs";
 import { basename as basename2, join as join14 } from "node:path";
 import { parseArgs } from "node:util";
 
 // src/antigravity.ts
-import { chmodSync, existsSync, renameSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // node_modules/@leostera/atxf/dist/types.js
 var TREE_TYPES = /* @__PURE__ */ new Set([
@@ -192,8 +193,8 @@ function messageBody(record) {
 }
 function withContent(body, replacement) {
   if (body.role === "assistant" || body.role === "tool") {
-    const blocks = typeof replacement === "string" ? [{ type: "text", text: replacement }] : replacement;
-    return { ...body, content: blocks };
+    const blocks2 = typeof replacement === "string" ? [{ type: "text", text: replacement }] : replacement;
+    return { ...body, content: blocks2 };
   }
   return { ...body, content: replacement };
 }
@@ -205,10 +206,10 @@ function filterReplay(messages, target) {
     const kept = replay2?.filter((entry) => matches(entry, target));
     return kept && kept.length > 0 ? kept : void 0;
   };
-  return messages.map((message) => {
-    const body = message.body;
+  return messages.map((message2) => {
+    const body = message2.body;
     if (body.role !== "assistant")
-      return message;
+      return message2;
     const content2 = body.content.flatMap((block) => {
       if (!("replay" in block) || block.replay === void 0)
         return [block];
@@ -221,7 +222,7 @@ function filterReplay(messages, target) {
     });
     const { replay: _, ...rest } = body;
     const replay2 = keep(body.replay);
-    return { ...message, body: { ...rest, ...replay2 ? { replay: replay2 } : {}, content: content2 } };
+    return { ...message2, body: { ...rest, ...replay2 ? { replay: replay2 } : {}, content: content2 } };
   });
 }
 
@@ -645,6 +646,54 @@ function compact(value) {
 // node_modules/@leostera/atxf/dist/version.js
 var ATXF_VERSION = "0.1";
 
+// src/protobuf.ts
+var Message = class {
+  parts = [];
+  varint(v) {
+    const out = [];
+    let n = Math.floor(v);
+    while (n >= 128) {
+      out.push(n % 128 | 128);
+      n = Math.floor(n / 128);
+    }
+    out.push(n);
+    this.parts.push(Uint8Array.from(out));
+  }
+  tag(field, wire) {
+    this.varint(field * 8 + wire);
+  }
+  /** An integer or enum field, which must be zero or more. */
+  int(field, v) {
+    if (v) {
+      if (v < 0 || !Number.isSafeInteger(v)) throw new Error(`protobuf: ${v} is not an integer braid writes`);
+      this.tag(field, 0);
+      this.varint(v);
+    }
+    return this;
+  }
+  bool(field, v) {
+    return this.int(field, v ? 1 : 0);
+  }
+  bytes(field, v) {
+    if (v) {
+      this.tag(field, 2);
+      this.varint(v.length);
+      this.parts.push(v);
+    }
+    return this;
+  }
+  str(field, v) {
+    return v ? this.bytes(field, Buffer.from(v, "utf8")) : this;
+  }
+  msg(field, v) {
+    return v ? this.bytes(field, v.encode()) : this;
+  }
+  encode() {
+    return Buffer.concat(this.parts);
+  }
+};
+var message = () => new Message();
+
 // src/redact.ts
 import { homedir } from "node:os";
 var RULES = [
@@ -1007,16 +1056,155 @@ function copyConversation(source, target, step) {
   renameSync(tmp, to);
   return kept;
 }
+var SCHEMA = [
+  "CREATE TABLE `trajectory_meta` (`trajectory_id` text,`cascade_id` text,`trajectory_type` integer,`source` integer,PRIMARY KEY (`trajectory_id`))",
+  "CREATE TABLE `steps` (`idx` integer,`step_type` integer NOT NULL DEFAULT 0,`status` integer NOT NULL DEFAULT 0,`has_subtrajectory` numeric NOT NULL DEFAULT false,`metadata` blob,`error_details` blob,`permissions` blob,`task_details` blob,`render_info` blob,`step_payload` blob,`step_format` integer NOT NULL DEFAULT 0,PRIMARY KEY (`idx`))",
+  "CREATE TABLE `gen_metadata` (`idx` integer,`data` blob,`size` integer NOT NULL DEFAULT 0,PRIMARY KEY (`idx`))",
+  "CREATE TABLE `executor_metadata` (`idx` integer,`data` blob,PRIMARY KEY (`idx`))",
+  "CREATE TABLE `parent_references` (`idx` integer,`data` blob,PRIMARY KEY (`idx`))",
+  'CREATE TABLE `trajectory_metadata_blob` (`id` text DEFAULT "main",`data` blob,PRIMARY KEY (`id`))',
+  "CREATE TABLE `battle_mode_infos` (`idx` integer,`data` blob,PRIMARY KEY (`idx`))",
+  "CREATE INDEX `idx_steps_status` ON `steps`(`status`)",
+  "CREATE INDEX `idx_steps_step_type` ON `steps`(`step_type`)"
+];
+var KIND = {
+  USER_INPUT: { type: 14, field: 19 },
+  PLANNER_RESPONSE: { type: 15, field: 20 },
+  CHECKPOINT: { type: 23, field: 30 },
+  SYSTEM_MESSAGE: { type: 101, field: 114 },
+  GENERIC: { type: 132, field: 140 }
+};
+var DONE = 3;
+var SOURCE = { MODEL: 2, USER_EXPLICIT: 4, SYSTEM: 5 };
+var CASCADE = 4;
+var CLI = 17;
+var blocks = (content2) => typeof content2 === "string" ? [{ type: "text", text: content2 }] : Array.isArray(content2) ? content2.filter(isObject2) : [];
+var textIn = (content2, sep = "\n") => blocks(content2).flatMap((b) => (b.type === "text" || b.type === "resource") && b.text ? [b.text] : []).join(sep);
+var imagesIn = (content2) => blocks(content2).filter((b) => b.type === "image" && typeof b.data === "string" && !b.data.startsWith("braid-blob:"));
+function timestamp(iso) {
+  const ms = Date.parse(iso ?? "");
+  const t = Number.isFinite(ms) ? ms : Date.now();
+  return message().int(1, Math.floor(t / 1e3)).int(2, t % 1e3 * 1e6);
+}
+var media = (image) => message().str(1, image.mediaType).bytes(2, Buffer.from(image.data, "base64"));
+var toolCall = (c) => message().str(1, c.id).str(2, c.name).str(3, c.args);
+function agySteps(given) {
+  const isResult = (r) => r?.type === "message" && r.role === "tool";
+  const order = /* @__PURE__ */ new Map();
+  const rank = (r) => order.get(String(r.toolCallId)) ?? Number.MAX_SAFE_INTEGER;
+  const at = given.map((_, i) => i);
+  for (let i = 0; i < at.length; i++) {
+    const r = given[i];
+    if (r.type === "message" && r.role === "assistant") {
+      for (const b of blocks(r.content)) if (b.type === "tool_call" && b.id) order.set(b.id, order.size);
+    }
+    if (!isResult(r)) continue;
+    let j = i;
+    while (isResult(given[j + 1])) j++;
+    at.splice(i, j - i + 1, ...at.slice(i, j + 1).sort((a, b) => rank(given[a]) - rank(given[b])));
+    i = j;
+  }
+  const records = at.map((i) => given[i]);
+  const steps = [];
+  const of = given.map(() => void 0);
+  const calls = /* @__PURE__ */ new Map();
+  const add = (kind, source, time, body, call) => {
+    const metadata = message().msg(1, timestamp(time)).int(3, source).msg(4, call && toolCall(call)).encode();
+    const step = message().int(1, kind.type).int(4, DONE).bytes(5, metadata).msg(kind.field, body).encode();
+    steps.push({ type: kind.type, metadata, step });
+    return steps.length - 1;
+  };
+  const prompt = (text2, images, time) => {
+    if (!text2 && !images.length) return void 0;
+    const input = message().str(2, text2);
+    if (text2) input.msg(3, message().str(1, text2));
+    for (const image of images) input.msg(9, media(image));
+    return add(KIND.USER_INPUT, SOURCE.USER_EXPLICIT, time, input);
+  };
+  const note = (text2, time) => text2 ? add(KIND.SYSTEM_MESSAGE, SOURCE.SYSTEM, time, message().str(1, text2)) : void 0;
+  const response = (group) => {
+    const content2 = group.flatMap((r) => blocks(r.content));
+    const text2 = content2.flatMap((b) => b.type === "text" && b.text ? [b.text] : []).join("\n\n");
+    const thinking = content2.flatMap((b) => b.type === "reasoning" && b.text ? [b.text] : []).join("\n\n");
+    const planner = message().str(1, text2).str(3, thinking).str(6, String(group[0].responseId ?? group[0].id));
+    let called = false;
+    for (const b of content2) {
+      if (b.type !== "tool_call" || !b.id) continue;
+      const call = { id: b.id, name: String(b.name ?? ""), args: JSON.stringify(isObject2(b.arguments) ? b.arguments : b.arguments ?? {}) };
+      calls.set(call.id, call);
+      planner.msg(7, toolCall(call));
+      called = true;
+    }
+    return text2 || thinking || called ? add(KIND.PLANNER_RESPONSE, SOURCE.MODEL, group.at(-1).time, planner) : void 0;
+  };
+  const result = (r) => {
+    const id = String(r.toolCallId ?? "");
+    const call = calls.get(id) ?? { name: String(r.toolName ?? ""), args: "{}" };
+    const out = message().str(1, textIn(r.content));
+    for (const image of imagesIn(r.content)) out.msg(4, media(image));
+    return add(KIND.GENERIC, SOURCE.MODEL, r.time, message().msg(2, out), { id, ...call });
+  };
+  const replaced = (r) => {
+    let last;
+    for (const b of r.replacement.filter(isObject2)) {
+      const body = { ...b, type: "message", id: r.id, time: r.time };
+      last = (b.role === "assistant" ? response([body]) : b.role === "user" ? b.display === false ? note(textIn(b.content), r.time) : prompt(textIn(b.content), imagesIn(b.content), r.time) : void 0) ?? last;
+    }
+    return last;
+  };
+  for (let i = 0; i < records.length; i++) {
+    const r = records[i];
+    if (r.type === "message" && r.role === "assistant") {
+      let j = i;
+      while (records[j + 1]?.type === "message" && records[j + 1].role === "assistant") j++;
+      const step = response(records.slice(i, j + 1));
+      for (let k = i; k <= j; k++) of[at[k]] = step;
+      i = j;
+    } else if (r.type === "message" && r.role === "user") of[at[i]] = r.display === false ? note(textIn(r.content), r.time) : prompt(textIn(r.content), imagesIn(r.content), r.time);
+    else if (r.type === "message" && r.role === "tool") of[at[i]] = result(r);
+    else if (r.type === "compaction" && Array.isArray(r.replacement)) of[at[i]] = replaced(r);
+    else if (r.type === "compaction" && typeof r.summary === "string" && r.summary)
+      of[at[i]] = add(KIND.CHECKPOINT, SOURCE.SYSTEM, r.time, message().str(5, r.summary).int(12, steps.length).bool(24, true));
+  }
+  return { steps, of };
+}
+function writeConversation(session, steps, cwd, root) {
+  const { DatabaseSync } = sqlite();
+  const to = agyDb(session);
+  mkdirSync(dirname(to), { recursive: true });
+  const tmp = `${to}.${process.pid}.tmp`;
+  rmSync(tmp, { force: true });
+  const uri = pathToFileURL(cwd).href;
+  const workspace = message().str(1, uri).str(2, root && pathToFileURL(root).href);
+  const meta = message().msg(1, workspace).msg(2, timestamp(void 0)).str(6, session).str(7, uri).encode();
+  const db = new DatabaseSync(tmp);
+  try {
+    db.exec("PRAGMA page_size = 32768");
+    for (const sql of SCHEMA) db.exec(sql);
+    db.exec("PRAGMA user_version = 1");
+    db.exec("BEGIN");
+    db.prepare("INSERT INTO trajectory_meta VALUES (?, ?, ?, ?)").run(randomUUID(), session, CASCADE, CLI);
+    db.prepare("INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?)").run(meta);
+    const insert = db.prepare("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)");
+    steps.forEach((s, i) => insert.run(i, s.type, DONE, s.metadata, s.step));
+    db.exec("COMMIT");
+  } finally {
+    db.close();
+  }
+  chmodSync(tmp, 384);
+  renameSync(tmp, to);
+  return steps.length;
+}
 
 // src/hooks.ts
 import { spawn } from "node:child_process";
-import { appendFileSync as appendFileSync2, existsSync as existsSync14, mkdirSync as mkdirSync7, statSync as statSync6, writeFileSync as writeFileSync8 } from "node:fs";
-import { dirname as dirname4, join as join11 } from "node:path";
+import { appendFileSync as appendFileSync2, existsSync as existsSync14, mkdirSync as mkdirSync8, statSync as statSync6, writeFileSync as writeFileSync8 } from "node:fs";
+import { dirname as dirname5, join as join11 } from "node:path";
 
 // src/repo.ts
-import { existsSync as existsSync3, mkdirSync as mkdirSync2, realpathSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync3, mkdirSync as mkdirSync3, realpathSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
-import { basename, dirname, join as join3 } from "node:path";
+import { basename, dirname as dirname2, join as join3 } from "node:path";
 
 // src/git.ts
 import { spawnSync } from "node:child_process";
@@ -1101,7 +1289,7 @@ function config(key, opts) {
 }
 
 // src/registry.ts
-import { closeSync, existsSync as existsSync2, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync as renameSync2, writeFileSync } from "node:fs";
+import { closeSync, existsSync as existsSync2, mkdirSync as mkdirSync2, openSync, readdirSync, readFileSync, readSync, renameSync as renameSync2, writeFileSync } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { join as join2 } from "node:path";
 function file(session) {
@@ -1206,7 +1394,7 @@ function recordSession(session, update) {
   const entry = readEntry(session) ?? {};
   if (update.transcript) entry.transcript = update.transcript;
   if (update.project) entry.project = update.project;
-  mkdirSync(join2(path2, ".."), { recursive: true });
+  mkdirSync2(join2(path2, ".."), { recursive: true });
   const tmp = `${path2}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(entry, null, 2) + "\n");
   renameSync2(tmp, path2);
@@ -1222,7 +1410,7 @@ function projectOf(cwd) {
   if (!top) return real(cwd);
   const common = gitMaybe(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: top })?.trim();
   if (!common) return real(top);
-  return real(basename(common) === ".git" ? dirname(common) : common);
+  return real(basename(common) === ".git" ? dirname2(common) : common);
 }
 function repoAt(project) {
   const dir = join3(project, ".braid");
@@ -1236,7 +1424,7 @@ function repoFor(session, cwd) {
   return known && existsSync3(join3(known, ".braid")) ? repoAt(known) : locate(cwd);
 }
 function ensureStore(repo) {
-  mkdirSync2(repo.sessions, { recursive: true });
+  mkdirSync3(repo.sessions, { recursive: true });
   const ignore = join3(repo.dir, ".gitignore");
   if (!existsSync3(ignore)) writeFileSync2(ignore, "# braid: conversations stay out of git.\n*\n");
 }
@@ -1256,7 +1444,7 @@ import { constants, gunzipSync, gzipSync } from "node:zlib";
 
 // src/blobs.ts
 import { createHash as createHash2 } from "node:crypto";
-import { copyFileSync, existsSync as existsSync4, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync as renameSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { copyFileSync, existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync2, renameSync as renameSync3, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join4 } from "node:path";
 var MIN = 4096;
 var BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -1280,7 +1468,7 @@ function keepIn(repo) {
     const file2 = join4(dir, name);
     try {
       if (!existsSync4(file2)) {
-        mkdirSync3(dir, { recursive: true });
+        mkdirSync4(dir, { recursive: true });
         const tmp = `${file2}.${process.pid}.tmp`;
         writeFileSync3(tmp, bytes2);
         renameSync3(tmp, file2);
@@ -1389,7 +1577,7 @@ function adopt(repo, records, from) {
     if (existsSync4(target)) continue;
     const at = keeper(name, others);
     if (!at) continue;
-    mkdirSync3(blobDir(repo), { recursive: true });
+    mkdirSync4(blobDir(repo), { recursive: true });
     const tmp = `${target}.${process.pid}.tmp`;
     copyFileSync(join4(blobDir(at), name), tmp);
     renameSync3(tmp, target);
@@ -1546,7 +1734,7 @@ function repack(repo, session) {
 }
 
 // src/state.ts
-import { existsSync as existsSync6, mkdirSync as mkdirSync4, readFileSync as readFileSync4, renameSync as renameSync5, rmSync as rmSync3, statSync as statSync2, writeFileSync as writeFileSync5 } from "node:fs";
+import { existsSync as existsSync6, mkdirSync as mkdirSync5, readFileSync as readFileSync4, renameSync as renameSync5, rmSync as rmSync3, statSync as statSync2, writeFileSync as writeFileSync5 } from "node:fs";
 import { join as join6 } from "node:path";
 function path(repo, session) {
   return join6(repo.sessions, `${session}.json`);
@@ -1569,11 +1757,11 @@ function newState(session, transcript, harness2 = "claude-code") {
 var sleeper = new Int32Array(new SharedArrayBuffer(4));
 function withLock(repo, name, fn) {
   const lock = join6(repo.dir, "locks", name);
-  mkdirSync4(join6(repo.dir, "locks"), { recursive: true });
+  mkdirSync5(join6(repo.dir, "locks"), { recursive: true });
   const deadline = Date.now() + 1e4;
   for (; ; ) {
     try {
-      mkdirSync4(lock);
+      mkdirSync5(lock);
       break;
     } catch {
       let stale = false;
@@ -1690,25 +1878,25 @@ function sessionHeader(units2) {
   });
 }
 function userRecords(entry, node, tree) {
-  const message = entry.message;
-  if (!isObject(message))
+  const message2 = entry.message;
+  if (!isObject(message2))
     return [];
   if (entry.isCompactSummary === true) {
-    const summary = textOf2(message.content);
+    const summary = textOf2(message2.content);
     if (node.parentId === null || tree.typeOf(node.parentId) === "custom") {
       return [{ type: "compaction", ...node, strategy: "summary", summary, firstKeptId: null }];
     }
     return [{ type: "branch_summary", ...node, fromId: node.parentId, summary }];
   }
   const display = entry.isMeta === true ? { display: false } : {};
-  if (typeof message.content === "string")
-    return [{ type: "message", ...node, role: "user", content: message.content, ...display }];
-  if (!Array.isArray(message.content))
+  if (typeof message2.content === "string")
+    return [{ type: "message", ...node, role: "user", content: message2.content, ...display }];
+  if (!Array.isArray(message2.content))
     return [];
   const records = [];
-  const blocks = [];
+  const blocks2 = [];
   let parentId = node.parentId;
-  for (const block of message.content) {
+  for (const block of message2.content) {
     if (!isObject(block))
       continue;
     if (block.type === "tool_result" && typeof block.tool_use_id === "string") {
@@ -1730,12 +1918,12 @@ function userRecords(entry, node, tree) {
     } else {
       const converted2 = userBlock(block);
       if (converted2)
-        blocks.push(converted2);
+        blocks2.push(converted2);
     }
   }
-  if (blocks.length > 0) {
+  if (blocks2.length > 0) {
     const id = records.length === 0 ? node.id : tree.context.ids.take(`${node.id}:text`);
-    records.push({ type: "message", id, parentId, time: node.time, role: "user", content: blocks, ...display });
+    records.push({ type: "message", id, parentId, time: node.time, role: "user", content: blocks2, ...display });
   }
   return records;
 }
@@ -1774,13 +1962,13 @@ var STOPS = {
   refusal: "refusal"
 };
 function assistantBody(entry, tree) {
-  const message = entry.message;
-  if (!isObject(message) || !Array.isArray(message.content))
+  const message2 = entry.message;
+  if (!isObject(message2) || !Array.isArray(message2.content))
     return void 0;
-  const model = typeof message.model === "string" ? { provider: "anthropic", id: message.model } : void 0;
+  const model = typeof message2.model === "string" ? { provider: "anthropic", id: message2.model } : void 0;
   const signature = (data, kind) => typeof data === "string" && data !== "" ? [compact({ provider: "anthropic", model: model?.id, kind, data })] : void 0;
   const content2 = [];
-  for (const block of message.content) {
+  for (const block of message2.content) {
     if (!isObject(block))
       continue;
     if (block.type === "text" && typeof block.text === "string")
@@ -1793,16 +1981,16 @@ function assistantBody(entry, tree) {
       content2.push({ type: "tool_call", id: block.id, name: block.name, arguments: isObject(block.input) ? block.input : {} });
     }
   }
-  const stop2 = typeof message.stop_reason === "string" ? STOPS[message.stop_reason] ?? "other" : void 0;
+  const stop2 = typeof message2.stop_reason === "string" ? STOPS[message2.stop_reason] ?? "other" : void 0;
   return compact({
     role: "assistant",
     content: content2,
     model,
-    usage: usageOf(message.usage),
+    usage: usageOf(message2.usage),
     stop: stop2,
-    rawStop: stop2 === "other" ? message.stop_reason : void 0,
-    responseId: typeof message.id === "string" ? message.id : void 0,
-    error: entry.isApiErrorMessage === true ? { message: textOf2(message.content) || "API error" } : void 0
+    rawStop: stop2 === "other" ? message2.stop_reason : void 0,
+    responseId: typeof message2.id === "string" ? message2.id : void 0,
+    error: entry.isApiErrorMessage === true ? { message: textOf2(message2.content) || "API error" } : void 0
   });
 }
 function usageOf(value) {
@@ -1846,17 +2034,17 @@ function encode(transcript) {
     out.push({ value: { parentUuid, isSidechain: false, ...fields, uuid, timestamp: time, cwd, sessionId, version: "atxf" }, source });
     parentUuid = uuid;
   };
-  for (const message of context.messages) {
-    const body = message.body;
-    if (message.kind === "compaction_summary" || message.kind === "branch_summary") {
-      line({ type: "user", isCompactSummary: true, message: { role: "user", content: textOf2(body.content) } }, message.sourceId);
+  for (const message2 of context.messages) {
+    const body = message2.body;
+    if (message2.kind === "compaction_summary" || message2.kind === "branch_summary") {
+      line({ type: "user", isCompactSummary: true, message: { role: "user", content: textOf2(body.content) } }, message2.sourceId);
       continue;
     }
     switch (body.role) {
       case "system":
       case "user": {
         const hidden = body.role === "system" || body.display === false || body.origin !== void 0 && body.origin.kind !== "human";
-        line({ type: "user", ...hidden ? { isMeta: true } : {}, message: { role: "user", content: claudeContent(body.content) } }, message.sourceId);
+        line({ type: "user", ...hidden ? { isMeta: true } : {}, message: { role: "user", content: claudeContent(body.content) } }, message2.sourceId);
         break;
       }
       case "tool":
@@ -1866,7 +2054,7 @@ function encode(transcript) {
             role: "user",
             content: [compact({ type: "tool_result", tool_use_id: body.toolCallId, content: claudeContent(body.content), is_error: body.isError ? true : void 0 })]
           }
-        }, message.sourceId);
+        }, message2.sourceId);
         break;
       case "assistant": {
         const content2 = body.content.flatMap((block) => {
@@ -1887,7 +2075,7 @@ function encode(transcript) {
           type: "assistant",
           message: compact({
             model: body.model?.id ?? "unknown",
-            id: body.responseId ?? `msg_${message.sourceId}`,
+            id: body.responseId ?? `msg_${message2.sourceId}`,
             type: "message",
             role: "assistant",
             content: content2,
@@ -1899,7 +2087,7 @@ function encode(transcript) {
               cache_creation_input_tokens: body.usage?.cacheWrite ?? 0
             }
           })
-        }, message.sourceId);
+        }, message2.sourceId);
         break;
       }
     }
@@ -2105,7 +2293,7 @@ function responseItem(item, tree) {
       const id = typeof item.call_id === "string" ? item.call_id : typeof item.id === "string" ? item.id : void 0;
       if (id === void 0 || tree.hasToolCall(id))
         return void 0;
-      return { role: "assistant", content: [toolCall(item, id)] };
+      return { role: "assistant", content: [toolCall2(item, id)] };
     }
     case "function_call_output":
     case "custom_tool_call_output": {
@@ -2120,7 +2308,7 @@ function responseItem(item, tree) {
       return void 0;
   }
 }
-function toolCall(item, id) {
+function toolCall2(item, id) {
   switch (item.type) {
     case "function_call": {
       let args;
@@ -2140,18 +2328,18 @@ function toolCall(item, id) {
   }
 }
 function userContent(parts) {
-  const blocks = [];
+  const blocks2 = [];
   for (const part of parts) {
     if (!isObject(part))
       continue;
     if (typeof part.text === "string")
-      blocks.push({ type: "text", text: part.text });
+      blocks2.push({ type: "text", text: part.text });
     else if (part.type === "input_image" && typeof part.image_url === "string") {
       const match = /^data:([^;]+);base64,(.*)$/s.exec(part.image_url);
-      blocks.push(match ? { type: "image", mediaType: match[1], data: match[2] } : { type: "image", mediaType: "image/*", uri: part.image_url });
+      blocks2.push(match ? { type: "image", mediaType: match[1], data: match[2] } : { type: "image", mediaType: "image/*", uri: part.image_url });
     }
   }
-  return blocks;
+  return blocks2;
 }
 function tokenUsage(value) {
   if (!isObject(value))
@@ -2194,10 +2382,10 @@ function encode2(transcript) {
   if (context.settings.model || context.settings.reasoningEffort || context.settings.cwd) {
     line("turn_context", compact({ cwd: context.settings.cwd ?? transcript.header.workspace?.cwd ?? "/", model: context.settings.model?.id, effort: context.settings.reasoningEffort }), null);
   }
-  context.messages.forEach((message, index) => {
-    const body = message.body;
-    const source = message.sourceId;
-    if (message.kind === "compaction_summary" || message.kind === "branch_summary") {
+  context.messages.forEach((message2, index) => {
+    const body = message2.body;
+    const source = message2.sourceId;
+    if (message2.kind === "compaction_summary" || message2.kind === "branch_summary") {
       if (index === 0)
         line("compacted", { message: textOf3(body.content) }, source);
       else
@@ -2526,7 +2714,7 @@ function turnDetail(records) {
 }
 
 // src/version.ts
-var VERSION = "0.6.3";
+var VERSION = "0.7.0";
 
 // src/save.ts
 function actorId(repo) {
@@ -2768,13 +2956,13 @@ function savePending() {
 }
 
 // src/setup.ts
-import { chmodSync as chmodSync2, existsSync as existsSync10, mkdirSync as mkdirSync5, readFileSync as readFileSync6, renameSync as renameSync6, rmSync as rmSync4, writeFileSync as writeFileSync6 } from "node:fs";
+import { chmodSync as chmodSync2, existsSync as existsSync10, mkdirSync as mkdirSync6, readFileSync as readFileSync6, renameSync as renameSync6, rmSync as rmSync4, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
-import { dirname as dirname2, join as join8, resolve } from "node:path";
+import { dirname as dirname3, join as join8, resolve } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/replay.ts
-import { randomUUID } from "node:crypto";
+import { randomUUID as randomUUID2 } from "node:crypto";
 import { closeSync as closeSync4, existsSync as existsSync9, openSync as openSync4, readSync as readSync4, realpathSync as realpathSync2, statSync as statSync4 } from "node:fs";
 function launchDir(transcript) {
   if (!transcript || !existsSync9(transcript)) return void 0;
@@ -2924,7 +3112,7 @@ function replay(repo, found, to, opts = {}) {
   const continued = !!prior && prior.chunks > 0 && prior.cursor?.offset !== 0;
   const before = opts.fresh || opts.prompted && continued ? void 0 : to.existing(derived, cwd);
   if (before) return { session: derived, file: before, cwd, records: 0, existing: true };
-  const session = opts.fresh || continued ? randomUUID() : derived;
+  const session = opts.fresh || continued ? randomUUID2() : derived;
   const { file: file2, lines: lines2, records } = to.write(fork, all, cwd, pairs, session, repo);
   const state = loadState(target, session) ?? newState(session, file2, to.agent);
   if (records && state.chunks === 0) seed(target, state, records, [repo]);
@@ -2954,7 +3142,7 @@ function cliPath() {
   return resolve(process.argv[1] ?? fileURLToPath2(import.meta.url));
 }
 function writePointer() {
-  mkdirSync5(configDir(), { recursive: true });
+  mkdirSync6(configDir(), { recursive: true });
   writeFileSync6(join8(configDir(), "cli"), cliPath());
 }
 function settingsPath() {
@@ -3018,7 +3206,7 @@ function agyHooks(bin, undo) {
   const braid = { SessionStart: [hook("session-start", 15)], PostToolUse: [{ matcher: "*", hooks: [hook("post-tool-use", 10)] }], Stop: [hook("stop", 30)] };
   const text2 = JSON.stringify(undo ? others : { ...others, braid }, null, 2) + "\n";
   if (existsSync10(file2) && readFileSync6(file2, "utf8") === text2) return [];
-  mkdirSync5(dirname2(file2), { recursive: true });
+  mkdirSync6(dirname3(file2), { recursive: true });
   writeFileSync6(file2, text2);
   return undo ? [`took braid's hooks out of ${file2}`] : [`added braid's hooks to ${file2}, so braid saves Antigravity CLI sessions too; agy lists them under /hooks`];
 }
@@ -3053,17 +3241,17 @@ function setup(opts = {}) {
   }
   writePointer();
   const bin = join8(homedir5(), ".local", "bin");
-  mkdirSync5(bin, { recursive: true });
+  mkdirSync6(bin, { recursive: true });
   writeFileSync6(join8(bin, "braid"), SHIM);
   chmodSync2(join8(bin, "braid"), 493);
   notes.push(`installed ${join8(bin, "braid")}`);
   if (!(process.env.PATH ?? "").split(":").includes(bin)) notes.push(`add ${bin} to your PATH to run braid from a terminal`);
   const command = `${join8(bin, "braid")} statusline`;
   if (current?.command !== command) {
-    mkdirSync5(configDir(), { recursive: true });
+    mkdirSync6(configDir(), { recursive: true });
     if (!isBraidLine(current?.command)) writeFileSync6(saved, JSON.stringify({ previous: current?.command ?? "", refreshInterval: current?.refreshInterval }, null, 2) + "\n");
     settings.statusLine = { type: "command", command, refreshInterval: 30 };
-    mkdirSync5(dirname2(settingsFile), { recursive: true });
+    mkdirSync6(dirname3(settingsFile), { recursive: true });
     writeFileSync6(settingsFile, JSON.stringify(settings, null, 2) + "\n");
     notes.push(`status line set in ${settingsFile}${current?.command ? "; braid runs your previous one first" : ""}`);
   }
@@ -3080,7 +3268,7 @@ function init(cwd) {
 }
 
 // src/brain.ts
-import { randomUUID as randomUUID2 } from "node:crypto";
+import { randomUUID as randomUUID3 } from "node:crypto";
 import { readFileSync as readFileSync7 } from "node:fs";
 
 // src/load.ts
@@ -3143,13 +3331,13 @@ function create(repo, name, path2, where2) {
   if (found.length > 1) throw new Error(`${name} names ${found.length} sessions; braid sessions lists them`);
   const prior = found[0] ? loadState(repo, found[0].session) : void 0;
   if (found[0] && !prior?.brain) throw new Error(`${name} names a session that is no agent; give the agent another name`);
-  const session = found[0]?.session ?? randomUUID2();
+  const session = found[0]?.session ?? randomUUID3();
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const sources = new Set(prior?.brain?.sources ?? []);
   for (const s of spec.sources ?? []) sources.add(s);
   const records = [];
   const from = [];
-  const say = (role, text2) => records.push({ type: "message", id: randomUUID2(), time: now, role, content: role === "user" ? text2 : [{ type: "text", text: text2 }] });
+  const say = (role, text2) => records.push({ type: "message", id: randomUUID3(), time: now, role, content: role === "user" ? text2 : [{ type: "text", text: text2 }] });
   for (const t of spec.turns) {
     if ("copy" in t) {
       const m = TURN.exec(t.copy);
@@ -3157,7 +3345,7 @@ function create(repo, name, path2, where2) {
       const at = where2(m[1]);
       const turn = turnAt(at.repo, at.session, Number(m[2]));
       if (!turn) throw new Error(`${t.copy}: no such turn; braid log lists a session's turns`);
-      for (const r of copied(turn.turn.records)) records.push({ ...r, id: randomUUID2() });
+      for (const r of copied(turn.turn.records)) records.push({ ...r, id: randomUUID3() });
       from.push(turn.repo);
       sources.add(`${prefixOf(turn.repo, turn.session)}.${turn.turn.n}`);
     } else {
@@ -3232,19 +3420,20 @@ import { closeSync as closeSync5, existsSync as existsSync13, openSync as openSy
 import { join as join10 } from "node:path";
 
 // src/harness.ts
-import { existsSync as existsSync12, mkdirSync as mkdirSync6, readdirSync as readdirSync4, writeFileSync as writeFileSync7 } from "node:fs";
+import { existsSync as existsSync12, mkdirSync as mkdirSync7, readdirSync as readdirSync4, writeFileSync as writeFileSync7 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
-import { dirname as dirname3, join as join9, resolve as resolve3 } from "node:path";
+import { dirname as dirname4, join as join9, resolve as resolve3 } from "node:path";
 function asClaudeCodeShowed(records) {
-  return records.map((r) => {
+  return records.flatMap((r) => {
     const line = ownLine(r);
+    if (line?.isApiErrorMessage === true) return [];
     const origin = line?.origin?.kind;
-    if (r.type === "message" && r.role === "user" && origin && origin !== "human") return { ...r, display: false };
+    if (r.type === "message" && r.role === "user" && origin && origin !== "human") return [{ ...r, display: false }];
     const a = line?.attachment;
-    if (r.type !== "custom" || a?.type !== "queued_command" || a.commandMode !== "prompt" || typeof a.prompt !== "string") return r;
-    if (a.prompt.trimStart().startsWith("<task-notification>")) return r;
+    if (r.type !== "custom" || a?.type !== "queued_command" || a.commandMode !== "prompt" || typeof a.prompt !== "string") return [r];
+    if (a.prompt.trimStart().startsWith("<task-notification>")) return [r];
     const own = !a.origin || a.origin.kind === "human";
-    return { type: "message", id: r.id, parentId: r.parentId, time: r.time, role: "user", content: a.prompt, ...own ? {} : { display: false } };
+    return [{ type: "message", id: r.id, parentId: r.parentId, time: r.time, role: "user", content: a.prompt, ...own ? {} : { display: false } }];
   });
 }
 var responseOf = (r) => r.type === "message" && r.role === "assistant" && typeof r.responseId === "string" ? r.responseId : void 0;
@@ -3305,7 +3494,7 @@ var CLAUDE_CODE = {
   write(fork, _all, cwd, pairs, session, from) {
     const text2 = forkText(fork, session, cwd, pairs);
     const file2 = claudeFile(session, cwd);
-    mkdirSync6(dirname3(file2), { recursive: true });
+    mkdirSync7(dirname4(file2), { recursive: true });
     writeFileSync7(file2, unstashText(text2, [from]));
     return { session, file: file2, lines: text2.split("\n").filter(Boolean).length };
   },
@@ -3330,14 +3519,52 @@ function codexLineOf(r) {
   return line && typeof line === "object" ? line : void 0;
 }
 var withProvider = (line) => ({ ...line, payload: { model_provider: CODEX.provider, ...line.payload } });
+function asModelRead(records, to, pairs) {
+  return linear(resultsFirst(batched(forModel(rewrite(asCodexShowed(asClaudeCodeShowed(records), to.agent), pairs), to.provider).map(asText))));
+}
+var callsIn = (r) => r.type === "message" && Array.isArray(r.content) ? r.content.flatMap((b) => b?.type === "tool_call" && typeof b.id === "string" ? [b.id] : []) : [];
+function withResponses(path2, records) {
+  const responses = new Set(path2.flatMap((r) => responseOf(r) ?? []));
+  if (!responses.size) return path2;
+  const of = /* @__PURE__ */ new Map();
+  const results = /* @__PURE__ */ new Map();
+  for (const r of records) {
+    const id = responseOf(r);
+    if (id && responses.has(id)) of.set(id, [...of.get(id) ?? [], r]);
+    if (r.type === "message" && r.role === "tool" && typeof r.toolCallId === "string" && !results.has(r.toolCallId)) results.set(r.toolCallId, r);
+  }
+  const onPath = new Set(path2.map((r) => r.id));
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const emit = (r) => {
+    if (seen.has(r.id)) return;
+    seen.add(r.id);
+    out.push(r);
+  };
+  for (const r of path2) {
+    const group = of.get(responseOf(r) ?? "");
+    if (group && !seen.has(r.id)) {
+      group.forEach(emit);
+      for (const id of group.flatMap(callsIn)) {
+        const result = results.get(id);
+        if (result && !onPath.has(result.id)) emit(result);
+      }
+    }
+    emit(r);
+  }
+  return out;
+}
+function withKept(fork, all) {
+  const kept = fork.path[0] ? keptUuids(ownLine(fork.path[0])).flatMap((u) => all.has(u) ? [all.get(u)] : []) : [];
+  return withResponses(kept.length ? [...fork.path.slice(0, 2), ...kept, ...fork.path.slice(2)] : fork.path, [...all.values()]);
+}
 function converted(records, cwd, pairs, session, now) {
-  const prepared = linear(resultsFirst(batched(forModel(rewrite(asCodexShowed(asClaudeCodeShowed(records), "codex"), pairs), CODEX.provider).map(asText))));
+  const prepared = asModelRead(records, CODEX, pairs);
   const header2 = { type: "transcript", atxf: "0.1", id: session, time: now.toISOString(), source: { agent: "braid", sessionId: session }, workspace: { cwd } };
   return codex.fromAtxf({ header: header2, records: prepared }, { carry: false }).split("\n").filter(Boolean).map((l) => JSON.parse(l));
 }
 function codexText(fork, all, cwd, pairs, session, now) {
-  const kept = fork.path[0] ? keptUuids(ownLine(fork.path[0])).flatMap((u) => all.has(u) ? [all.get(u)] : []) : [];
-  const path2 = kept.length ? [...fork.path.slice(0, 2), ...kept, ...fork.path.slice(2)] : fork.path;
+  const path2 = withKept(fork, all);
   const onPath = new Set(path2.map((r) => r.id));
   const sequence = [...path2, ...fork.records.filter((r) => codexLineOf(r) && !onPath.has(r.id))];
   if (!sequence.some((r) => codexLineOf(r))) return outputsAnswerCalls(converted(path2, cwd, pairs, session, now).map((l, i) => JSON.stringify(i === 0 ? withProvider(l) : l)).join("\n") + "\n");
@@ -3375,7 +3602,7 @@ var CODEX = {
     const now = /* @__PURE__ */ new Date();
     const text2 = codexText(fork, all, cwd, pairs, session, now);
     const dir = join9(codexHome2(), "sessions", String(now.getFullYear()), pad(now.getMonth() + 1), pad(now.getDate()));
-    mkdirSync6(dir, { recursive: true });
+    mkdirSync7(dir, { recursive: true });
     const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
     const file2 = join9(dir, `rollout-${stamp}-${session}.jsonl`);
     writeFileSync7(file2, unstashText(text2, [from]));
@@ -3393,18 +3620,32 @@ var ANTIGRAVITY = {
   agent: AGENT,
   title: "Antigravity CLI",
   provider: "google",
-  write(fork, _all, _cwd, _pairs, session) {
+  write(fork, all, cwd, pairs, session, from) {
     const head = fork.path.at(-1);
     const step = head ? stepOf(head) : void 0;
-    const foreign = fork.path.find((r) => sourceOf(r) !== AGENT);
-    const from = new Set(fork.path.map((r) => braidOf(r).session));
-    if (foreign || step === void 0 || from.size !== 1)
-      throw new Error(
-        `a fork into Antigravity CLI must be a conversation agy wrote${foreign ? `, and this one holds records of ${sourceOf(foreign) ?? "braid"}` : ""}: agy resumes from a store of its own, protobuf steps in SQLite that Google does not document, which braid can copy but not yet write. Forking other agents' sessions into agy is planned.`
-      );
-    const lines2 = copyConversation([...from][0], session, step);
-    const named3 = (r) => `${r.id.slice(0, r.id.lastIndexOf("@"))}@${session.slice(0, 8)}`;
-    const records = fork.path.map((r, i) => ({ ...r, id: named3(r), parentId: i ? named3(fork.path[i - 1]) : null }));
+    const sources = new Set(fork.path.map((r) => braidOf(r).session));
+    const source = sources.size === 1 ? [...sources][0] : void 0;
+    const tag = session.slice(0, 8);
+    if (step !== void 0 && source && fork.path.every((r) => sourceOf(r) === AGENT) && existsSync12(agyDb(source))) {
+      const lines3 = copyConversation(source, session, step);
+      const named3 = (r) => `${r.id.slice(0, r.id.lastIndexOf("@"))}@${tag}`;
+      const records2 = fork.path.map((r, i) => ({ ...r, id: named3(r), parentId: i ? named3(fork.path[i - 1]) : null }));
+      return { session, file: agyTranscript(session), lines: lines3, records: records2 };
+    }
+    const read = asModelRead(withKept(fork, all), ANTIGRAVITY, pairs);
+    const { steps, of } = agySteps(unstash(read, [from]));
+    if (!steps.length) throw new Error("this fork holds nothing Antigravity CLI's model would read: no prompt, response or result");
+    const lines2 = writeConversation(session, steps, cwd, checkoutOf(cwd));
+    const kept = read.flatMap((r, i) => of[i] === void 0 ? [] : [{ r, step: of[i] }]).sort((a, b) => a.step - b.step);
+    const total = /* @__PURE__ */ new Map();
+    for (const k of kept) total.set(k.step, (total.get(k.step) ?? 0) + 1);
+    const placed = /* @__PURE__ */ new Map();
+    const names = kept.map(({ step: step2 }) => {
+      const k = placed.get(step2) ?? 0;
+      placed.set(step2, k + 1);
+      return k + 1 < total.get(step2) ? `agy-${step2}.${k}@${tag}` : `agy-${step2}@${tag}`;
+    });
+    const records = kept.map(({ r }, i) => ({ ...r, id: names[i], parentId: i ? names[i - 1] : null }));
     return { session, file: agyTranscript(session), lines: lines2, records };
   },
   existing: (session) => existsSync12(agyDb(session)) ? agyTranscript(session) : void 0,
@@ -3640,10 +3881,10 @@ function codexHistory(lines2) {
   });
 }
 function said(r) {
-  const blocks = Array.isArray(r.content) ? r.content : [{ type: "text", text: r.content }];
+  const blocks2 = Array.isArray(r.content) ? r.content : [{ type: "text", text: r.content }];
   return stable({
     role: r.role,
-    blocks: blocks.map(
+    blocks: blocks2.map(
       (b) => b?.type === "text" ? { text: String(b.text ?? "").trim() } : b?.type === "tool_call" ? { call: b.name, args: b.arguments } : { type: b?.type ?? typeof b }
     )
   });
@@ -3748,7 +3989,7 @@ function sessionStart(input) {
   recordSession(session, { transcript });
   const envFile = process.env.CLAUDE_ENV_FILE;
   if (envFile) {
-    const bin = join11(dirname4(dirname4(cliPath())), "bin");
+    const bin = join11(dirname5(dirname5(cliPath())), "bin");
     appendFileSync2(envFile, `export BRAID_SESSION=${session}
 export PATH="${bin}:$PATH"
 `);
@@ -3756,8 +3997,8 @@ export PATH="${bin}:$PATH"
   const repo = where(input, session);
   register(repo, session, transcript, input.agent, input.cwd);
   inBackground(["save", "--pending"]);
-  const message = input.source === "resume" ? recap(repo, session, input.agent ?? "claude-code") : "";
-  return message ? JSON.stringify({ systemMessage: message }) : "";
+  const message2 = input.source === "resume" ? recap(repo, session, input.agent ?? "claude-code") : "";
+  return message2 ? JSON.stringify({ systemMessage: message2 }) : "";
 }
 function recap(repo, session, agent) {
   const state = loadState(repo, session);
@@ -3784,7 +4025,7 @@ function postToolUse(input) {
   if (!state || !behind(state, input.transcript_path ?? state.transcript)) return "";
   const stamp = join11(repo.cache, `${session}.saving`);
   if (existsSync14(stamp) && Date.now() - statSync6(stamp).mtimeMs < 1e4) return "";
-  mkdirSync7(repo.cache, { recursive: true });
+  mkdirSync8(repo.cache, { recursive: true });
   writeFileSync8(stamp, "");
   inBackground(["hook", "stop", ...input.agent ? ["--agent", input.agent] : [], "--detached"], input);
   return "";
@@ -3988,7 +4229,7 @@ function readStdin() {
 }
 function logError(err) {
   try {
-    mkdirSync8(configDir(), { recursive: true });
+    mkdirSync9(configDir(), { recursive: true });
     appendFileSync3(join14(configDir(), "errors.log"), `${(/* @__PURE__ */ new Date()).toISOString()} ${err instanceof Error ? err.stack : String(err)}
 `);
   } catch {
