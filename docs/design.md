@@ -105,7 +105,7 @@ A session cannot open a terminal window, so `/braid:fork` prints the command tha
 
 An agent is a session braid writes, with no agent's transcript behind it, from a spec: its turns, each written (`{"user": "...", "assistant": "..."}`) or copied from a conversation (`{"copy": "<session>.<n>"}`), a line on who it is, the sessions it was built from, and a kickoff. braid calls no model. The agent you run reads the project's conversations with `braid export`, which prints each turn under its name, messages whole, tool calls and results in short and credentials hidden, and writes the spec; `/braid:create` tells it how, and with which rules: in the fields the conversations discuss, the agent takes the views and tone of the people who discussed them, it knows the project as they do, and when what it knows lacks an answer, it says so before it gives the answer a principal expert of the field would give. `braid create <name> --from <spec.json>` writes the turns as the agent's records: messages with no native line, in ATXF, each the child of the one before. A copied turn keeps its messages, tool calls and results, and leaves behind its native lines, its reasoning, which only the provider that wrote it reads back, and the notes its agent wrote in the user's place. The agent's state notes its name, as a name given with `/rename`, and what it was built from.
 
-`braid fork <name>` writes the agent out as any session, for Claude Code or Codex, with ATXF's converters, which write a record with no native line as the agent writes its own. Each fork is a fresh copy, written anew each time, and starts with the kickoff, unless a prompt is given. Building an agent again with the same name adds the spec's turns after its last: turns are versions, and `braid fork <name>.<n>` starts the agent as it stood after turn n. A name braid could read as a session id, or one a conversation of the project has, names no agent.
+`braid fork <name>` writes the agent out as any session, for Claude Code, Codex or Antigravity CLI, with ATXF's converters (and `agySteps` for agy), which write a record with no native line as the agent writes its own. Each fork is a fresh copy, written anew each time, and starts with the kickoff, unless a prompt is given. Building an agent again with the same name adds the spec's turns after its last: turns are versions, and `braid fork <name>.<n>` starts the agent as it stood after turn n. A name braid could read as a session id, or one a conversation of the project has, names no agent.
 
 A fork is saved in the project it runs in, as any session is. Since its file holds converted copies of the history, a session that goes to the other agent and back keeps the conversation, its messages, tool calls and results, without what only one agent keeps: Claude's signed reasoning, Codex's events and token counts.
 
@@ -138,7 +138,7 @@ A session is braid's own: its records, in ATXF, are the same whichever agent wro
 | saving | `Stop` hook, from the plugin | `Stop` hook, which `braid init` adds to `~/.codex/hooks.json` | `Stop` hook, which `braid init` adds to `~/.gemini/config/hooks.json` |
 | the session a command runs in | `SessionStart` sets `BRAID_SESSION` through `CLAUDE_ENV_FILE`; Claude Code also gives commands `CLAUDE_CODE_SESSION_ID` | Codex gives the commands it runs `CODEX_THREAD_ID` | agy gives the commands it runs `ANTIGRAVITY_CONVERSATION_ID` |
 | status | status line, after-turn line | after-turn line | `braid status` |
-| commands | plugin skills: `/braid:fork`, `/braid:status`, `/braid:init` | the `braid` command; skills for Codex are next | the `braid` command |
+| commands | plugin skills: `/braid:init`, `/braid:status`, `/braid:fork`, `/braid:create` | the `braid` command; skills for Codex are next | the `braid` command |
 | resume a fork | `claude --resume <id>` | `codex resume <id>` | `agy --conversation <id>` |
 | headless | `claude -p` | `codex exec` | `agy -p` |
 
@@ -169,6 +169,7 @@ The skills and the hooks call the CLI. You rarely need it yourself.
 | `braid create <name> --from <spec.json>` | an agent: a session braid writes from the spec's turns, written or copied from a conversation, with a kickoff; for an agent of that name, its next turns |
 | `braid agents` | the project's agents, each with its newest turn, what it is, what it was built from and its kickoff |
 | `braid verify [<session>\|--all]` | check that a session was saved as it happened and loads back the same |
+| `braid repack [<session>\|--all]` | rewrite a session saved before 0.6.2 with its images in `.braid/blobs`; a session's end runs this automatically |
 | `braid save [--all\|--pending]` | save this session now; the Stop hook does it after each turn. `--all`: every Claude Code, Codex and Antigravity CLI session on the machine that ran in this project, in any of its worktrees, as those from before braid was installed. `--pending`: every session on the machine its agent wrote more of since braid last saved it, as one that crashed; each session's start runs it |
 | `braid migrate` | move conversations from 0.1's `~/.braid` into the projects they ran in, each conversation whole, to the project its first session ran in |
 
@@ -185,7 +186,7 @@ A session is addressed by its id or a unique prefix, or by the name you gave it 
 | [casr](https://github.com/Dicklesworthstone/cross_agent_session_resumer) | converts sessions between harnesses | a possible backend for forking across harnesses |
 | [Forky](https://github.com/ishandhanani/forky), [ContextBranch](https://arxiv.org/pdf/2512.13914) | branching and merging single-user chats | braid branches coding-agent sessions, across agents |
 
-braid adds session ids and turn names as handles, and forks between Claude Code and Codex.
+braid adds session ids and turn names as handles, and forks across Claude Code, Codex and Antigravity CLI.
 
 ## Distribution
 

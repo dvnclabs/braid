@@ -4708,11 +4708,13 @@ braid fork --new writes another.` : `braid: wrote ${what} as a new ${to.title} s
     }
     case "version":
     case "--version":
+    case "-v":
       out(VERSION);
       return 0;
     case void 0:
     case "help":
     case "--help":
+    case "-h":
       out(HELP);
       return 0;
     default:

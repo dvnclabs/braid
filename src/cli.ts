@@ -425,11 +425,13 @@ function main(argv: string[]): number {
     }
     case "version":
     case "--version":
+    case "-v":
       out(VERSION);
       return 0;
     case undefined:
     case "help":
     case "--help":
+    case "-h":
       out(HELP);
       return 0;
     default:
