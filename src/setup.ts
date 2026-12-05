@@ -9,6 +9,7 @@ import { agyHooksFile, agyInstalled } from "./antigravity.ts";
 import { gitMaybe } from "./git.ts";
 import { configDir, ensureStore, locate } from "./repo.ts";
 import { shellWord } from "./replay.ts";
+import { VERSION } from "./version.ts";
 
 export { configDir };
 
@@ -17,10 +18,39 @@ export function cliPath(): string {
   return resolve(process.argv[1] ?? fileURLToPath(import.meta.url));
 }
 
-/** Records where the CLI lives, so the shim finds it after plugin updates. */
-export function writePointer(): void {
+const semver = (v: string): number[] => v.split(".").map((n) => Number.parseInt(n, 10) || 0);
+
+/** Whether version `a` is older than `b`. */
+function older(a: string, b: string): boolean {
+  const [x, y] = [semver(a), semver(b)];
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0);
+  return false;
+}
+
+/** The version of a braid CLI at `path`, from the package.json beside its bin/dist folder. */
+function versionAt(path: string): string | undefined {
+  try {
+    const pkg = JSON.parse(readFileSync(join(dirname(dirname(path)), "package.json"), "utf8")) as { version?: unknown };
+    return typeof pkg.version === "string" ? pkg.version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Records where the CLI lives, so the shim finds it after plugin updates.
+ * Without `force` (from a hook), an older braid still running in an open
+ * session will not replace a newer one.
+ */
+export function writePointer(opts: { force?: boolean } = {}): void {
+  const pointer = join(configDir(), "cli");
+  if (!opts.force && existsSync(pointer)) {
+    const current = readFileSync(pointer, "utf8").trim();
+    const installed = current && existsSync(current) ? versionAt(current) : undefined;
+    if (installed && older(VERSION, installed)) return;
+  }
   mkdirSync(configDir(), { recursive: true });
-  writeFileSync(join(configDir(), "cli"), cliPath());
+  writeFileSync(pointer, cliPath());
 }
 
 function settingsPath(): string {
@@ -154,7 +184,7 @@ export function setup(opts: { undo?: boolean } = {}): string[] {
     return [`restored the previous status line in ${settingsFile}`, ...codexHooks(bin, true), ...agyHooks(bin, true)];
   }
 
-  writePointer();
+  writePointer({ force: true });
   const bin = join(homedir(), ".local", "bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "braid"), SHIM);

@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, stat
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { agySteps, fromAgy } from "../src/antigravity.ts";
+import { agySteps, checkSteps, fromAgy } from "../src/antigravity.ts";
 import { message } from "../src/protobuf.ts";
 import { randomBytes } from "node:crypto";
 import { adopt, keepIn, nameOnly, stash, unstash, unstashText } from "../src/blobs.ts";
@@ -11,7 +11,8 @@ import { about, ago, isPrompt, parseJsonl, printable, promptLine, slim, type Rec
 import { patchedFiles, turnDetail, turnsOf } from "../src/turns.ts";
 import { redactString } from "../src/redact.ts";
 import { projectOf, repoAt, repoFor } from "../src/repo.ts";
-import { recordSession } from "../src/registry.ts";
+import { currentAgent, currentSession, recordSession } from "../src/registry.ts";
+import { writePointer } from "../src/setup.ts";
 import { spawnSync } from "node:child_process";
 import { colors, render, type Status } from "../src/status.ts";
 import { intact, readWindow, START } from "../src/transcript.ts";
@@ -147,6 +148,7 @@ test("what a turn did: the files Claude Code's edits write and a Codex patch nam
   assert.equal(turnDetail([call({ name: "exec_command", kind: "function", arguments: { cmd: `apply_patch <<'EOF'\n${patch("a.ts", "b.ts")}EOF` } }), call({ name: "local_shell", kind: "builtin", arguments: { command: ["apply_patch", patch("c.ts")] } })]), "3 files edited, 2 tool calls");
   const edit = (path: string) => call({ name: "Write", kind: "function", arguments: { file_path: path, content: "x" } });
   assert.equal(turnDetail([edit("a.ts"), edit("a.ts"), edit("b.ts")]), "2 files edited, 3 tool calls", "the same file twice is one file");
+  assert.equal(turnDetail([call({ name: "edit_file", kind: "function", arguments: { Path: "/work/c.ts" } }), call({ name: "write_file", kind: "function", arguments: { Path: "/work/d.ts" } })]), "2 files edited, 2 tool calls", "agy edit_file and write_file");
   assert.equal(turnDetail([call({ name: "Read", kind: "function", arguments: { file_path: "a.ts" } })]), "1 tool call");
   assert.equal(turnDetail([]), "");
 });
@@ -209,6 +211,7 @@ test("an Antigravity CLI transcript as ATXF: a turn per prompt, its calls paired
   assert.deepEqual(blocks(at(2)), ["reasoning", "agy-2-0 run_command", "agy-2-1 read_file"]);
   assert.deepEqual([at(3), at(4)].map((r) => [r.role, r.toolCallId, r.toolName]), [["tool", "agy-2-0", "run_command"], ["tool", "agy-2-1", "read_file"]]);
   assert.match(String(at(4).content), /A scratch project for studying agy sessions\./);
+  assert.ok(!String(at(3).content).includes("Created At: 2026-11-27T15:14:58-08:00\nCompleted At: 2026-11-27T15:14:59-08:00\nCreated At:"), "duplicate Created At/Completed At header stripped");
   assert.deepEqual([at(2).model, at(2).usage, at(2).stop, at(19).stop], [{ provider: "google", id: "gemini-4-hydrogen-high" }, { input: 10730, output: 334, cacheRead: 0 }, "tool_use", "end"]);
   // Its errors and what it tells its model in the user's place are agy's own; a CHECKPOINT is a compaction, with its summary.
   assert.deepEqual([1, 13, 16].map((n) => `${at(n).type} ${String(at(n).name)}`), ["custom ERROR_MESSAGE", "custom SYSTEM_MESSAGE", "custom SYSTEM_MESSAGE"]);
@@ -337,4 +340,44 @@ test("agySteps: a step per message, a response's records one step, results in th
   assert.equal(field(steps[1]!.step, [5, 1, 1]), String(Date.parse(at(1)) / 1000), "each step keeps its time, which agy tells its model");
   assert.equal(field(steps[4]!.step, [114, 1]), "<task-notification>done</task-notification>");
   assert.equal(field(steps[5]!.step, [30, 5]), "We read two files.");
+  assert.equal(checkSteps(records, steps, of), undefined, "encoded steps decode back cleanly");
+  assert.match(checkSteps(records, [{ ...steps[0]!, step: message().int(1, 14).int(4, 3).msg(19, message().str(2, "altered")).encode() }, ...steps.slice(1)], of) ?? "", /reads back otherwise/);
+});
+
+test("currentSession and currentAgent detect Antigravity CLI and honor empty BRAID_SESSION", () => {
+  const keys = ["BRAID_SESSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"] as const;
+  const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  const clear = () => { for (const k of keys) delete process.env[k]; };
+  try {
+    clear();
+    process.env.ANTIGRAVITY_CONVERSATION_ID = "7c0a3edd-26ef-403d-ae31-4ab476d6c723";
+    assert.deepEqual([currentSession(), currentAgent()], ["7c0a3edd-26ef-403d-ae31-4ab476d6c723", "antigravity"]);
+    process.env.BRAID_SESSION = "";
+    assert.deepEqual([currentSession(), currentAgent()], [undefined, undefined]);
+  } finally {
+    for (const k of keys) if (prev[k] === undefined) delete process.env[k]; else process.env[k] = prev[k];
+  }
+});
+
+test("writePointer does not downgrade a newer installed CLI without force", () => {
+  const dir = mkdtempSync(join(tmpdir(), "braid-ptr-"));
+  const newer = join(dir, "newer", "dist", "braid.mjs");
+  mkdirSync(join(dir, "newer", "dist"), { recursive: true });
+  writeFileSync(join(dir, "newer", "package.json"), JSON.stringify({ version: "99.0.0" }));
+  writeFileSync(newer, "");
+  const cfg = join(dir, "config");
+  mkdirSync(join(cfg, "braid"), { recursive: true });
+  const pointer = join(cfg, "braid", "cli");
+  writeFileSync(pointer, newer);
+  const prev = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = cfg;
+  try {
+    writePointer();
+    assert.equal(readFileSync(pointer, "utf8"), newer, "hook leaves newer CLI alone");
+    writePointer({ force: true });
+    assert.notEqual(readFileSync(pointer, "utf8"), newer, "explicit init updates pointer");
+  } finally {
+    if (prev === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = prev;
+  }
 });

@@ -10,8 +10,10 @@
 //   `braid fork` writes from the store, and the fork reads back as the same
 //   messages. For a Codex session: the history Codex rebuilds from the
 //   rollout, without the context Codex gives again on resuming, is the history
-//   it rebuilds from a fork. An Antigravity CLI session has no such check:
-//   agy resumes from its own database, whose steps braid does not read.
+//   it rebuilds from a fork. For an Antigravity CLI session: the steps braid
+//   writes for a fork decode back with the same messages, calls, results and
+//   compactions, and agy's database, when still on the machine, is one agy
+//   resumes.
 // - file: the session's file reads back, one record per line, every
 //   record's parent is in the conversation, and every blob a record names is
 //   in the project's blobs.
@@ -21,9 +23,10 @@
 import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { claudeCode } from "@leostera/atxf/claude-code";
+import { agySteps, checkConversation, checkSteps } from "./antigravity.ts";
 import { blobDir, missingBlobs, nameOnly, stash } from "./blobs.ts";
 import { readSession, sessionFile } from "./store.ts";
-import { codexText } from "./harness.ts";
+import { ANTIGRAVITY, asModelRead, codexText, withKept } from "./harness.ts";
 import { CODEX_CONTEXT, describe, lastTurn, type Rec } from "./records.ts";
 import { forkRecords, forkText, keptUuids, replayedIds, SOURCE_ONLY, type Line } from "./replay.ts";
 import type { Repo } from "./repo.ts";
@@ -413,6 +416,15 @@ export function verify(repo: Repo, session: string): Verified {
         problems.push(`loads: Claude Code reads ${resumed.length} lines to resume the transcript and ${forked.length} from a fork; they differ from line ${i + 1}: ${(resumed[i] ?? forked[i] ?? "").slice(0, 120)}`);
       } else checked.push(`loads: ${resumed.length} lines${since}, the same in a fork as in the transcript`);
     } else checked.push(`loads: ${written.length} messages${since}, the same after a fork`);
+  } else if (head && format === "antigravity") {
+    const fork = forkRecords(all, stored, head);
+    const read = asModelRead(withKept(fork, all), ANTIGRAVITY, []);
+    const { steps, of } = agySteps(read);
+    const stepProblem = checkSteps(read, steps, of);
+    if (stepProblem) problems.push(`loads: ${stepProblem}`);
+    const db = checkConversation(session);
+    if (db?.problem) problems.push(`loads: ${db.problem}`);
+    if (!stepProblem && !db?.problem) checked.push(`loads: ${steps.length} steps in a fork${db ? `, and ${db.steps} in agy's database` : ""}`);
   }
 
   // The file.

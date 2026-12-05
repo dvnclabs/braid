@@ -16,13 +16,13 @@
 // definitions (gemini_coder.Step, in exa.cortex_pb), and the field numbers
 // braid writes are read from them.
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { jsonl, nativeOf } from "@leostera/atxf";
 import type { HookInput } from "./hooks.ts";
-import { message, type Message } from "./protobuf.ts";
+import { decode, field, message, type Message } from "./protobuf.ts";
 import { nativeLine, type Rec } from "./records.ts";
 import type { OnMachine } from "./registry.ts";
 
@@ -38,6 +38,48 @@ export const agyDb = (id: string): string => join(home(), "conversations", `${id
 export const agyTranscript = (id: string): string => join(home(), "brain", id, ".system_generated", "logs", "transcript_full.jsonl");
 /** agy's hook configuration, for every workspace. */
 export const agyHooksFile = (): string => join(homedir(), ".gemini", "config", "hooks.json");
+
+/** Whether braid's hooks are in agy's hooks.json. */
+export function agyHooked(): boolean {
+  const file = agyHooksFile();
+  if (!existsSync(file)) return false;
+  try {
+    const config = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    return isObject(config) && config.braid !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * agy's own title for conversation `session`: from its annotation file
+ * (`annotations/<id>.pbtxt`), else from its conversation index.
+ */
+export function agyTitle(session: string): string | undefined {
+  const annotation = join(home(), "annotations", `${session}.pbtxt`);
+  if (existsSync(annotation)) {
+    try {
+      const m = /(?:^|\n)title\s*:\s*("(?:[^"\\]|\\.)*")/.exec(readFileSync(annotation, "utf8"));
+      const text = m ? (JSON.parse(m[1]!) as string).trim() : "";
+      if (text) return text;
+    } catch {
+      // fall through to the index
+    }
+  }
+  const index = join(home(), "conversation_summaries.db");
+  if (!existsSync(index)) return undefined;
+  try {
+    const db = new (sqlite().DatabaseSync)(index, { readOnly: true });
+    try {
+      const row = db.prepare("SELECT title FROM conversation_summaries WHERE conversation_id = ?").get(session) as { title?: unknown } | undefined;
+      return typeof row?.title === "string" && row.title.trim() ? row.title.trim() : undefined;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
 
 type Step = Record<string, unknown>;
 const isObject = (v: unknown): v is Step => !!v && typeof v === "object" && !Array.isArray(v);
@@ -105,7 +147,9 @@ export function agyRecords(text: string, base: number, session: string): Rec[] {
       // (2 MB) before a save's cursor reads its later results as agy's own steps. Upgrade: each call's id from agy's db.
       const call = calls.shift()!;
       const error = typeof step.error === "string" && step.error ? step.error : undefined;
-      out.push({ type: "message", ...node, role: "tool", toolCallId: call.id, toolName: call.name, content: content || (error ?? ""), ...(error ? { isError: true } : {}) });
+      // agy's transcript logger prepends Created At/Completed At on top of tool output that already starts with it.
+      const output = (content || (error ?? "")).replace(/^(Created At: [^\n]+\nCompleted At: [^\n]+\n)\1/, "$1");
+      out.push({ type: "message", ...node, role: "tool", toolCallId: call.id, toolName: call.name, content: output, ...(error ? { isError: true } : {}) });
     } else if (step.type === "CHECKPOINT") {
       out.push({ type: "compaction", ...node, strategy: "summary", summary: content, firstKeptId: null });
     } else out.push({ type: "custom", ...node, namespace: AGENT, name: typeof step.type === "string" ? step.type : "unparsed" });
@@ -142,7 +186,9 @@ export function agySessions(): OnMachine[] {
   try {
     const db = new (sqlite().DatabaseSync)(index, { readOnly: true });
     try {
-      rows = db.prepare("SELECT conversation_id AS id, workspace_uris AS uris FROM conversation_summaries").all() as typeof rows;
+      const cols = new Set((db.prepare("PRAGMA table_info(conversation_summaries)").all() as { name?: string }[]).map((c) => c.name));
+      const where = cols.has("parent_conversation_id") ? " WHERE parent_conversation_id = ''" : "";
+      rows = db.prepare(`SELECT conversation_id AS id, workspace_uris AS uris FROM conversation_summaries${where}`).all() as typeof rows;
     } finally {
       db.close();
     }
@@ -409,4 +455,81 @@ export function writeConversation(session: string, steps: AgyStep[], cwd: string
   chmodSync(tmp, 0o600);
   renameSync(tmp, to);
   return steps.length;
+}
+
+/**
+ * Checks that agy's own database for `session`, when it is still on this
+ * machine, is one agy resumes: user_version 1, and its trajectory_meta names
+ * `session`. Undefined when the database is gone or node:sqlite is missing.
+ */
+export function checkConversation(session: string): { steps: number; problem?: string } | undefined {
+  const file = agyDb(session);
+  if (!existsSync(file)) return undefined;
+  let DatabaseSync: typeof import("node:sqlite").DatabaseSync;
+  try {
+    ({ DatabaseSync } = sqlite());
+  } catch {
+    return undefined;
+  }
+  try {
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      const version = Number((db.prepare("PRAGMA user_version").get() as { user_version?: unknown } | undefined)?.user_version ?? 0);
+      if (version !== 1) return { steps: 0, problem: `agy's database has user_version ${version}, which agy resumes with no history` };
+      const meta = db.prepare("SELECT cascade_id FROM trajectory_meta WHERE cascade_id = ?").get(session);
+      if (!meta) return { steps: 0, problem: "agy's database does not name this conversation in trajectory_meta" };
+      const steps = Number((db.prepare("SELECT count(*) AS n FROM steps").get() as { n?: unknown } | undefined)?.n ?? 0);
+      return { steps };
+    } finally {
+      db.close();
+    }
+  } catch (err) {
+    return { steps: 0, problem: `agy's database does not open: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/**
+ * Checks that every record `agySteps` encoded for a fork decodes back from its
+ * protobuf step with the same prompt, response, tool calls, results or
+ * compaction summary. Returns the first problem found, if any.
+ */
+export function checkSteps(records: Rec[], steps: AgyStep[], of: (number | undefined)[]): string | undefined {
+  const decoded = steps.map((s) => decode(s.step));
+  for (let i = 0; i < steps.length; i++) {
+    const d = decoded[i]!;
+    if (d.get(1)?.[0] !== steps[i]!.type || d.get(4)?.[0] !== DONE) return `step ${i} does not decode with its type and status`;
+  }
+  for (let i = 0; i < records.length; i++) {
+    const r = records[i]!;
+    const at = of[i];
+    if (r.type === "message" && r.role === "user") {
+      const text = textIn(r.content);
+      if (!text) continue;
+      if (at === undefined) return `prompt record ${r.id} was left out of the fork`;
+      const path = r.display === false ? [KIND.SYSTEM_MESSAGE.field, 1] : [KIND.USER_INPUT.field, 2];
+      if (field(steps[at]!.step, path) !== text) return `prompt record ${r.id} reads back otherwise from step ${at}`;
+    } else if (r.type === "message" && r.role === "assistant") {
+      const content = blocks(r.content);
+      const texts = content.flatMap((b) => (b.type === "text" && b.text ? [b.text] : []));
+      const calls = content.filter((b) => b.type === "tool_call" && b.id);
+      if (!texts.length && !calls.length) continue;
+      if (at === undefined) return `response record ${r.id} was left out of the fork`;
+      const body = decoded[at]!.get(KIND.PLANNER_RESPONSE.field)?.[0];
+      if (!(body instanceof Buffer)) return `step ${at} holds no response body`;
+      const gotText = field(steps[at]!.step, [KIND.PLANNER_RESPONSE.field, 1]) ?? "";
+      for (const t of texts) if (!gotText.includes(t)) return `response record ${r.id} reads back otherwise from step ${at}`;
+      const gotCalls = new Set((decode(body).get(7) ?? []).map((c) => (c instanceof Buffer ? `${field(c, [1])}:${field(c, [2])}` : "")));
+      for (const c of calls) if (!gotCalls.has(`${c.id}:${String(c.name ?? "")}`)) return `tool call ${c.id} was lost from step ${at}`;
+    } else if (r.type === "message" && r.role === "tool") {
+      if (at === undefined) return `tool result ${r.id} was left out of the fork`;
+      const id = String(r.toolCallId ?? "");
+      const text = textIn(r.content);
+      if ((field(steps[at]!.step, [5, 4, 1]) ?? "") !== id || (field(steps[at]!.step, [KIND.GENERIC.field, 2, 1]) ?? "") !== text)
+        return `tool result ${r.id} reads back otherwise from step ${at}`;
+    } else if (r.type === "compaction" && typeof r.summary === "string" && r.summary) {
+      if (at === undefined) return `compaction ${r.id} was left out of the fork`;
+      if (field(steps[at]!.step, [KIND.CHECKPOINT.field, 5]) !== r.summary) return `compaction ${r.id} reads back otherwise from step ${at}`;
+    }
+  }
+  return undefined;
 }

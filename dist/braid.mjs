@@ -2,13 +2,13 @@
 
 // src/cli.ts
 import { spawn as spawn2, spawnSync as spawnSync3 } from "node:child_process";
-import { appendFileSync as appendFileSync3, existsSync as existsSync17, mkdirSync as mkdirSync9, readFileSync as readFileSync10, statSync as statSync7 } from "node:fs";
+import { appendFileSync as appendFileSync3, existsSync as existsSync17, mkdirSync as mkdirSync9, readFileSync as readFileSync11, statSync as statSync7 } from "node:fs";
 import { basename as basename2, join as join14 } from "node:path";
 import { parseArgs } from "node:util";
 
 // src/antigravity.ts
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -285,10 +285,10 @@ function contentDigest(record) {
 }
 function referencesOf(record) {
   const refs = {};
-  for (const field of REFERENCE_FIELDS) {
-    const value = record[field];
+  for (const field2 of REFERENCE_FIELDS) {
+    const value = record[field2];
     if (typeof value === "string" || value === null)
-      refs[field] = value;
+      refs[field2] = value;
   }
   return refs;
 }
@@ -297,15 +297,15 @@ function hashFromInput(input) {
 }
 function hashInput(record, transcript, resolve4) {
   const refs = {};
-  for (const [field, id] of Object.entries(referencesOf(record))) {
+  for (const [field2, id] of Object.entries(referencesOf(record))) {
     if (id === null) {
-      refs[field] = null;
+      refs[field2] = null;
       continue;
     }
     const target = resolve4(id);
     if (target === void 0)
-      throw new Error(`record \`${record.id}\`: ${field} \`${id}\` has no earlier hashed record`);
-    refs[field] = target;
+      throw new Error(`record \`${record.id}\`: ${field2} \`${id}\` has no earlier hashed record`);
+    refs[field2] = target;
   }
   return { transcript, content: contentDigest(record), refs };
 }
@@ -659,40 +659,75 @@ var Message = class {
     out.push(n);
     this.parts.push(Uint8Array.from(out));
   }
-  tag(field, wire) {
-    this.varint(field * 8 + wire);
+  tag(field2, wire) {
+    this.varint(field2 * 8 + wire);
   }
   /** An integer or enum field, which must be zero or more. */
-  int(field, v) {
+  int(field2, v) {
     if (v) {
       if (v < 0 || !Number.isSafeInteger(v)) throw new Error(`protobuf: ${v} is not an integer braid writes`);
-      this.tag(field, 0);
+      this.tag(field2, 0);
       this.varint(v);
     }
     return this;
   }
-  bool(field, v) {
-    return this.int(field, v ? 1 : 0);
+  bool(field2, v) {
+    return this.int(field2, v ? 1 : 0);
   }
-  bytes(field, v) {
+  bytes(field2, v) {
     if (v) {
-      this.tag(field, 2);
+      this.tag(field2, 2);
       this.varint(v.length);
       this.parts.push(v);
     }
     return this;
   }
-  str(field, v) {
-    return v ? this.bytes(field, Buffer.from(v, "utf8")) : this;
+  str(field2, v) {
+    return v ? this.bytes(field2, Buffer.from(v, "utf8")) : this;
   }
-  msg(field, v) {
-    return v ? this.bytes(field, v.encode()) : this;
+  msg(field2, v) {
+    return v ? this.bytes(field2, v.encode()) : this;
   }
   encode() {
     return Buffer.concat(this.parts);
   }
 };
 var message = () => new Message();
+function decode(buf) {
+  const out = /* @__PURE__ */ new Map();
+  const b = Buffer.from(buf);
+  let i = 0;
+  const varint = () => {
+    let v = 0;
+    let scale = 1;
+    for (; ; ) {
+      if (i >= b.length) throw new Error("protobuf: truncated varint");
+      const c = b[i++];
+      v += (c & 127) * scale;
+      scale *= 128;
+      if (!(c & 128)) return v;
+    }
+  };
+  while (i < b.length) {
+    const tag = varint();
+    const [field2, wire] = [Math.floor(tag / 8), tag % 8];
+    let value;
+    if (wire === 0) value = varint();
+    else if (wire === 2) {
+      const n = varint();
+      if (i + n > b.length) throw new Error("protobuf: truncated bytes");
+      value = b.subarray(i, i + n);
+      i += n;
+    } else throw new Error(`protobuf: wire type ${wire} is not one braid writes`);
+    out.set(field2, [...out.get(field2) ?? [], value]);
+  }
+  return out;
+}
+function field(buf, path2) {
+  let at = Buffer.from(buf);
+  for (const n of path2) at = at instanceof Buffer ? decode(at).get(n)?.[0] : void 0;
+  return at instanceof Buffer ? at.toString("utf8") : at === void 0 ? void 0 : String(at);
+}
 
 // src/redact.ts
 import { homedir } from "node:os";
@@ -946,6 +981,40 @@ var agyInstalled = () => existsSync(home());
 var agyDb = (id) => join(home(), "conversations", `${id}.db`);
 var agyTranscript = (id) => join(home(), "brain", id, ".system_generated", "logs", "transcript_full.jsonl");
 var agyHooksFile = () => join(homedir2(), ".gemini", "config", "hooks.json");
+function agyHooked() {
+  const file2 = agyHooksFile();
+  if (!existsSync(file2)) return false;
+  try {
+    const config2 = JSON.parse(readFileSync(file2, "utf8"));
+    return isObject2(config2) && config2.braid !== void 0;
+  } catch {
+    return false;
+  }
+}
+function agyTitle(session) {
+  const annotation = join(home(), "annotations", `${session}.pbtxt`);
+  if (existsSync(annotation)) {
+    try {
+      const m = /(?:^|\n)title\s*:\s*("(?:[^"\\]|\\.)*")/.exec(readFileSync(annotation, "utf8"));
+      const text2 = m ? JSON.parse(m[1]).trim() : "";
+      if (text2) return text2;
+    } catch {
+    }
+  }
+  const index = join(home(), "conversation_summaries.db");
+  if (!existsSync(index)) return void 0;
+  try {
+    const db = new (sqlite()).DatabaseSync(index, { readOnly: true });
+    try {
+      const row = db.prepare("SELECT title FROM conversation_summaries WHERE conversation_id = ?").get(session);
+      return typeof row?.title === "string" && row.title.trim() ? row.title.trim() : void 0;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return void 0;
+  }
+}
 var isObject2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 var count = (v) => typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : void 0;
 var request = (content2) => /<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/.exec(content2)?.[1] ?? content2;
@@ -989,7 +1058,8 @@ function agyRecords(text2, base, session) {
     } else if (step.type === "GENERIC" && calls.length) {
       const call = calls.shift();
       const error = typeof step.error === "string" && step.error ? step.error : void 0;
-      out.push({ type: "message", ...node, role: "tool", toolCallId: call.id, toolName: call.name, content: content2 || (error ?? ""), ...error ? { isError: true } : {} });
+      const output = (content2 || (error ?? "")).replace(/^(Created At: [^\n]+\nCompleted At: [^\n]+\n)\1/, "$1");
+      out.push({ type: "message", ...node, role: "tool", toolCallId: call.id, toolName: call.name, content: output, ...error ? { isError: true } : {} });
     } else if (step.type === "CHECKPOINT") {
       out.push({ type: "compaction", ...node, strategy: "summary", summary: content2, firstKeptId: null });
     } else out.push({ type: "custom", ...node, namespace: AGENT, name: typeof step.type === "string" ? step.type : "unparsed" });
@@ -1012,7 +1082,9 @@ function agySessions() {
   try {
     const db = new (sqlite()).DatabaseSync(index, { readOnly: true });
     try {
-      rows = db.prepare("SELECT conversation_id AS id, workspace_uris AS uris FROM conversation_summaries").all();
+      const cols = new Set(db.prepare("PRAGMA table_info(conversation_summaries)").all().map((c) => c.name));
+      const where2 = cols.has("parent_conversation_id") ? " WHERE parent_conversation_id = ''" : "";
+      rows = db.prepare(`SELECT conversation_id AS id, workspace_uris AS uris FROM conversation_summaries${where2}`).all();
     } finally {
       db.close();
     }
@@ -1195,6 +1267,71 @@ function writeConversation(session, steps, cwd, root) {
   renameSync(tmp, to);
   return steps.length;
 }
+function checkConversation(session) {
+  const file2 = agyDb(session);
+  if (!existsSync(file2)) return void 0;
+  let DatabaseSync;
+  try {
+    ({ DatabaseSync } = sqlite());
+  } catch {
+    return void 0;
+  }
+  try {
+    const db = new DatabaseSync(file2, { readOnly: true });
+    try {
+      const version = Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
+      if (version !== 1) return { steps: 0, problem: `agy's database has user_version ${version}, which agy resumes with no history` };
+      const meta = db.prepare("SELECT cascade_id FROM trajectory_meta WHERE cascade_id = ?").get(session);
+      if (!meta) return { steps: 0, problem: "agy's database does not name this conversation in trajectory_meta" };
+      const steps = Number(db.prepare("SELECT count(*) AS n FROM steps").get()?.n ?? 0);
+      return { steps };
+    } finally {
+      db.close();
+    }
+  } catch (err) {
+    return { steps: 0, problem: `agy's database does not open: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+function checkSteps(records, steps, of) {
+  const decoded = steps.map((s) => decode(s.step));
+  for (let i = 0; i < steps.length; i++) {
+    const d = decoded[i];
+    if (d.get(1)?.[0] !== steps[i].type || d.get(4)?.[0] !== DONE) return `step ${i} does not decode with its type and status`;
+  }
+  for (let i = 0; i < records.length; i++) {
+    const r = records[i];
+    const at = of[i];
+    if (r.type === "message" && r.role === "user") {
+      const text2 = textIn(r.content);
+      if (!text2) continue;
+      if (at === void 0) return `prompt record ${r.id} was left out of the fork`;
+      const path2 = r.display === false ? [KIND.SYSTEM_MESSAGE.field, 1] : [KIND.USER_INPUT.field, 2];
+      if (field(steps[at].step, path2) !== text2) return `prompt record ${r.id} reads back otherwise from step ${at}`;
+    } else if (r.type === "message" && r.role === "assistant") {
+      const content2 = blocks(r.content);
+      const texts = content2.flatMap((b) => b.type === "text" && b.text ? [b.text] : []);
+      const calls = content2.filter((b) => b.type === "tool_call" && b.id);
+      if (!texts.length && !calls.length) continue;
+      if (at === void 0) return `response record ${r.id} was left out of the fork`;
+      const body = decoded[at].get(KIND.PLANNER_RESPONSE.field)?.[0];
+      if (!(body instanceof Buffer)) return `step ${at} holds no response body`;
+      const gotText = field(steps[at].step, [KIND.PLANNER_RESPONSE.field, 1]) ?? "";
+      for (const t of texts) if (!gotText.includes(t)) return `response record ${r.id} reads back otherwise from step ${at}`;
+      const gotCalls = new Set((decode(body).get(7) ?? []).map((c) => c instanceof Buffer ? `${field(c, [1])}:${field(c, [2])}` : ""));
+      for (const c of calls) if (!gotCalls.has(`${c.id}:${String(c.name ?? "")}`)) return `tool call ${c.id} was lost from step ${at}`;
+    } else if (r.type === "message" && r.role === "tool") {
+      if (at === void 0) return `tool result ${r.id} was left out of the fork`;
+      const id = String(r.toolCallId ?? "");
+      const text2 = textIn(r.content);
+      if ((field(steps[at].step, [5, 4, 1]) ?? "") !== id || (field(steps[at].step, [KIND.GENERIC.field, 2, 1]) ?? "") !== text2)
+        return `tool result ${r.id} reads back otherwise from step ${at}`;
+    } else if (r.type === "compaction" && typeof r.summary === "string" && r.summary) {
+      if (at === void 0) return `compaction ${r.id} was left out of the fork`;
+      if (field(steps[at].step, [KIND.CHECKPOINT.field, 5]) !== r.summary) return `compaction ${r.id} reads back otherwise from step ${at}`;
+    }
+  }
+  return void 0;
+}
 
 // src/hooks.ts
 import { spawn } from "node:child_process";
@@ -1289,7 +1426,7 @@ function config(key, opts) {
 }
 
 // src/registry.ts
-import { closeSync, existsSync as existsSync2, mkdirSync as mkdirSync2, openSync, readdirSync, readFileSync, readSync, renameSync as renameSync2, writeFileSync } from "node:fs";
+import { closeSync, existsSync as existsSync2, mkdirSync as mkdirSync2, openSync, readdirSync, readFileSync as readFileSync2, readSync, renameSync as renameSync2, writeFileSync } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { join as join2 } from "node:path";
 function file(session) {
@@ -1297,11 +1434,13 @@ function file(session) {
   return join2(process.env.XDG_DATA_HOME || join2(homedir3(), ".local", "share"), "braid", "sessions", `${session}.json`);
 }
 function currentSession() {
-  return (process.env.BRAID_SESSION ?? process.env.CLAUDE_CODE_SESSION_ID ?? process.env.CODEX_THREAD_ID) || void 0;
+  return (process.env.BRAID_SESSION ?? process.env.CLAUDE_CODE_SESSION_ID ?? process.env.CODEX_THREAD_ID ?? process.env.ANTIGRAVITY_CONVERSATION_ID) || void 0;
 }
 function currentAgent() {
+  if (process.env.BRAID_SESSION === "") return void 0;
   if (process.env.BRAID_SESSION || process.env.CLAUDE_CODE_SESSION_ID) return "claude-code";
-  return process.env.CODEX_THREAD_ID ? "codex" : void 0;
+  if (process.env.CODEX_THREAD_ID) return "codex";
+  return process.env.ANTIGRAVITY_CONVERSATION_ID ? "antigravity" : void 0;
 }
 var list = (dir) => {
   try {
@@ -1320,7 +1459,8 @@ function transcriptOf(session) {
     const name = list(dir).find((f) => f.startsWith("rollout-") && f.endsWith(`-${session}.jsonl`));
     if (name) return join2(dir, name);
   }
-  return void 0;
+  const agy = agyTranscript(session);
+  return existsSync2(agy) ? agy : void 0;
 }
 var claudeProjects = () => join2(process.env.CLAUDE_CONFIG_DIR || join2(homedir3(), ".claude"), "projects");
 function codexDays() {
@@ -1373,7 +1513,7 @@ function readEntry(session) {
   const path2 = file(session);
   if (!path2 || !existsSync2(path2)) return void 0;
   try {
-    const entry = JSON.parse(readFileSync(path2, "utf8"));
+    const entry = JSON.parse(readFileSync2(path2, "utf8"));
     return { transcript: entry.transcript, project: entry.project };
   } catch {
     return void 0;
@@ -1433,18 +1573,18 @@ function configDir() {
 }
 
 // src/save.ts
-import { existsSync as existsSync8, readdirSync as readdirSync2, readFileSync as readFileSync5, statSync as statSync3 } from "node:fs";
+import { existsSync as existsSync8, readdirSync as readdirSync2, readFileSync as readFileSync6, statSync as statSync3 } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { join as join7 } from "node:path";
 
 // src/store.ts
-import { appendFileSync, closeSync as closeSync2, existsSync as existsSync5, openSync as openSync2, readFileSync as readFileSync3, readSync as readSync2, renameSync as renameSync4, rmSync as rmSync2, statSync, writeFileSync as writeFileSync4 } from "node:fs";
+import { appendFileSync, closeSync as closeSync2, existsSync as existsSync5, openSync as openSync2, readFileSync as readFileSync4, readSync as readSync2, renameSync as renameSync4, rmSync as rmSync2, statSync, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join5 } from "node:path";
 import { constants, gunzipSync, gzipSync } from "node:zlib";
 
 // src/blobs.ts
 import { createHash as createHash2 } from "node:crypto";
-import { copyFileSync, existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync2, renameSync as renameSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { copyFileSync, existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync3, renameSync as renameSync3, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join4 } from "node:path";
 var MIN = 4096;
 var BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -1533,7 +1673,7 @@ function unstash(value, repos) {
   const bytes2 = (name) => {
     if (!cache.has(name)) {
       const at = keeper(name, repos);
-      cache.set(name, at ? readFileSync2(join4(blobDir(at), name)).toString("base64") : void 0);
+      cache.set(name, at ? readFileSync3(join4(blobDir(at), name)).toString("base64") : void 0);
     }
     return cache.get(name);
   };
@@ -1593,9 +1733,9 @@ var plainFile = (repo, session) => join5(repo.sessions, `${session}.jsonl`);
 function bytes(repo, session) {
   const gz = recordsFile(repo, session);
   const plain2 = plainFile(repo, session);
-  const after = existsSync5(plain2) ? readFileSync3(plain2) : Buffer.alloc(0);
+  const after = existsSync5(plain2) ? readFileSync4(plain2) : Buffer.alloc(0);
   if (!existsSync5(gz)) return { parts: [after], truncated: false };
-  const buf = readFileSync3(gz);
+  const buf = readFileSync4(gz);
   try {
     return { parts: [gunzipSync(buf), after], truncated: false };
   } catch {
@@ -1692,7 +1832,7 @@ function appendRecords(repo, session, records, agents2 = /* @__PURE__ */ new Map
   const gz = recordsFile(repo, session);
   const plain2 = plainFile(repo, session);
   if (existsSync5(plain2)) {
-    const before = readFileSync3(plain2);
+    const before = readFileSync4(plain2);
     if (existsSync5(gz)) appendFileSync(gz, gzipSync(before));
     else writeFileSync4(gz, gzipSync(before));
     rmSync2(plain2);
@@ -1734,7 +1874,7 @@ function repack(repo, session) {
 }
 
 // src/state.ts
-import { existsSync as existsSync6, mkdirSync as mkdirSync5, readFileSync as readFileSync4, renameSync as renameSync5, rmSync as rmSync3, statSync as statSync2, writeFileSync as writeFileSync5 } from "node:fs";
+import { existsSync as existsSync6, mkdirSync as mkdirSync5, readFileSync as readFileSync5, renameSync as renameSync5, rmSync as rmSync3, statSync as statSync2, writeFileSync as writeFileSync5 } from "node:fs";
 import { join as join6 } from "node:path";
 function path(repo, session) {
   return join6(repo.sessions, `${session}.json`);
@@ -1742,7 +1882,7 @@ function path(repo, session) {
 function loadState(repo, session) {
   const p = path(repo, session);
   if (!existsSync6(p)) return void 0;
-  return JSON.parse(readFileSync4(p, "utf8"));
+  return JSON.parse(readFileSync5(p, "utf8"));
 }
 function saveState(repo, state) {
   const p = path(repo, state.session);
@@ -1789,7 +1929,7 @@ import { closeSync as closeSync3, existsSync as existsSync7, fstatSync, openSync
 // node_modules/@leostera/atxf/dist/formats/claude-code.js
 var AGENT2 = "claude-code";
 var FORMAT2 = "claude-code/session-jsonl";
-function decode(units2, context) {
+function decode2(units2, context) {
   const tree = new TreeBuilder(context);
   const native = (unit) => nativeOf([unit], AGENT2, FORMAT2);
   const header2 = sessionHeader(units2);
@@ -2124,12 +2264,12 @@ var carrier = {
     return { transcript: units2[index].value.transcript, units: units2.filter((_, i) => i !== index) };
   }
 };
-var claudeCode = defineConverter({ agent: AGENT2, format: FORMAT2, framing: jsonl, decode, encode, carrier });
+var claudeCode = defineConverter({ agent: AGENT2, format: FORMAT2, framing: jsonl, decode: decode2, encode, carrier });
 
 // node_modules/@leostera/atxf/dist/formats/codex.js
 var AGENT3 = "codex";
 var FORMAT3 = "codex/rollout-jsonl";
-function decode2(units2, context) {
+function decode3(units2, context) {
   const tree = new TreeBuilder(context);
   const native = (unit) => nativeOf([unit], AGENT3, FORMAT3);
   let start = 0;
@@ -2463,7 +2603,7 @@ var carrier2 = {
     return { transcript: units2[index].value.payload.transcript, units: units2.filter((_, i) => i !== index) };
   }
 };
-var codex = defineConverter({ agent: AGENT3, format: FORMAT3, framing: jsonl, decode: decode2, encode: encode2, carrier: carrier2 });
+var codex = defineConverter({ agent: AGENT3, format: FORMAT3, framing: jsonl, decode: decode3, encode: encode2, carrier: carrier2 });
 
 // src/transcript.ts
 function formatOf(path2) {
@@ -2679,7 +2819,7 @@ function leftOut(repo, from, records) {
   const at = (source?.turn.records ?? []).reduce((max, r) => Math.max(max, index.get(r.id) ?? index.get(uuidFor(r.id)) ?? -1), -1);
   return at < 0 ? 0 : Math.max(0, from.turn - records.slice(0, at + 1).filter(startsTurn).length);
 }
-var EDITS = /* @__PURE__ */ new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "edit", "write", "write_file"]);
+var EDITS = /* @__PURE__ */ new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "edit", "write", "write_file", "edit_file"]);
 function patchedFiles(patch) {
   if (!patch.includes("*** Begin Patch")) return [];
   return [...patch.matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$/gm)].map((m) => m[1]);
@@ -2714,7 +2854,7 @@ function turnDetail(records) {
 }
 
 // src/version.ts
-var VERSION = "0.7.0";
+var VERSION = "0.7.1";
 
 // src/save.ts
 function actorId(repo) {
@@ -2790,6 +2930,10 @@ function save(repo, session, transcript, opts = {}) {
       if (final) break;
       window = read();
       if (!window) break;
+    }
+    if (format === "antigravity" && state.chunks > 0) {
+      const title = agyTitle(session);
+      if (title) Object.assign(state, about([{ type: "metadata", id: "", title }], state));
     }
     saveState(repo, state);
     const unnumbered = state.chunks > 0 && !!state.forkedFrom && state.turnsBefore === void 0;
@@ -2870,7 +3014,7 @@ function collectAgents(repo, state, path2) {
     if (!st.linked) {
       st.linked = true;
       try {
-        const meta = JSON.parse(readFileSync5(join7(dir, `agent-${id}.meta.json`), "utf8"));
+        const meta = JSON.parse(readFileSync6(join7(dir, `agent-${id}.meta.json`), "utf8"));
         const str = (k) => typeof meta[k] === "string" ? meta[k] : void 0;
         link = { toolUseId: str("toolUseId"), description: str("description"), agentType: str("agentType") };
       } catch {
@@ -2956,7 +3100,7 @@ function savePending() {
 }
 
 // src/setup.ts
-import { chmodSync as chmodSync2, existsSync as existsSync10, mkdirSync as mkdirSync6, readFileSync as readFileSync6, renameSync as renameSync6, rmSync as rmSync4, writeFileSync as writeFileSync6 } from "node:fs";
+import { chmodSync as chmodSync2, existsSync as existsSync10, mkdirSync as mkdirSync6, readFileSync as readFileSync7, renameSync as renameSync6, rmSync as rmSync4, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
 import { dirname as dirname3, join as join8, resolve } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
@@ -3141,9 +3285,29 @@ function replayedIds(records) {
 function cliPath() {
   return resolve(process.argv[1] ?? fileURLToPath2(import.meta.url));
 }
-function writePointer() {
+var semver = (v) => v.split(".").map((n) => Number.parseInt(n, 10) || 0);
+function older(a, b) {
+  const [x, y] = [semver(a), semver(b)];
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0);
+  return false;
+}
+function versionAt(path2) {
+  try {
+    const pkg = JSON.parse(readFileSync7(join8(dirname3(dirname3(path2)), "package.json"), "utf8"));
+    return typeof pkg.version === "string" ? pkg.version : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function writePointer(opts = {}) {
+  const pointer = join8(configDir(), "cli");
+  if (!opts.force && existsSync10(pointer)) {
+    const current = readFileSync7(pointer, "utf8").trim();
+    const installed = current && existsSync10(current) ? versionAt(current) : void 0;
+    if (installed && older(VERSION, installed)) return;
+  }
   mkdirSync6(configDir(), { recursive: true });
-  writeFileSync6(join8(configDir(), "cli"), cliPath());
+  writeFileSync6(pointer, cliPath());
 }
 function settingsPath() {
   return join8(process.env.CLAUDE_CONFIG_DIR || join8(homedir5(), ".claude"), "settings.json");
@@ -3167,7 +3331,7 @@ function codexHooks(bin, undo) {
   let config2 = {};
   if (existsSync10(file2)) {
     try {
-      config2 = JSON.parse(readFileSync6(file2, "utf8"));
+      config2 = JSON.parse(readFileSync7(file2, "utf8"));
     } catch {
       return [`left ${file2} alone: it is not valid JSON, so braid cannot add its hooks to it`];
     }
@@ -3186,7 +3350,7 @@ function codexHooks(bin, undo) {
     add("SessionEnd", "session-end", 3);
   }
   const text2 = JSON.stringify({ ...config2, hooks }, null, 2) + "\n";
-  if (existsSync10(file2) && readFileSync6(file2, "utf8") === text2) return [];
+  if (existsSync10(file2) && readFileSync7(file2, "utf8") === text2) return [];
   writeFileSync6(file2, text2);
   return undo ? [`took braid's hooks out of ${file2}`] : [`added braid's hooks to ${file2}, so braid saves Codex sessions too: open /hooks in Codex once to trust them`];
 }
@@ -3195,7 +3359,7 @@ function agyHooks(bin, undo) {
   const file2 = agyHooksFile();
   let config2 = {};
   try {
-    if (existsSync10(file2)) config2 = JSON.parse(readFileSync6(file2, "utf8"));
+    if (existsSync10(file2)) config2 = JSON.parse(readFileSync7(file2, "utf8"));
   } catch {
     config2 = void 0;
   }
@@ -3205,7 +3369,7 @@ function agyHooks(bin, undo) {
   const hook = (name, timeout) => ({ type: "command", command: `${shellWord(bin)} hook ${name} --agent antigravity`, timeout });
   const braid = { SessionStart: [hook("session-start", 15)], PostToolUse: [{ matcher: "*", hooks: [hook("post-tool-use", 10)] }], Stop: [hook("stop", 30)] };
   const text2 = JSON.stringify(undo ? others : { ...others, braid }, null, 2) + "\n";
-  if (existsSync10(file2) && readFileSync6(file2, "utf8") === text2) return [];
+  if (existsSync10(file2) && readFileSync7(file2, "utf8") === text2) return [];
   mkdirSync6(dirname3(file2), { recursive: true });
   writeFileSync6(file2, text2);
   return undo ? [`took braid's hooks out of ${file2}`] : [`added braid's hooks to ${file2}, so braid saves Antigravity CLI sessions too; agy lists them under /hooks`];
@@ -3217,7 +3381,7 @@ function removeOldGitHooks(cwd) {
   const notes = [];
   for (const hook of ["prepare-commit-msg", "post-commit", "post-rewrite", "pre-push"]) {
     const path2 = join8(dir, hook);
-    if (!existsSync10(path2) || !readFileSync6(path2, "utf8").includes("# braid hook")) continue;
+    if (!existsSync10(path2) || !readFileSync7(path2, "utf8").includes("# braid hook")) continue;
     rmSync4(path2);
     if (existsSync10(`${path2}.local`)) renameSync6(`${path2}.local`, path2);
     notes.push(`took braid 0.1's ${hook} hook out of ${dir}`);
@@ -3229,17 +3393,17 @@ function setup(opts = {}) {
   const notes = [];
   const settingsFile = settingsPath();
   const saved = join8(configDir(), "statusline.json");
-  const settings = existsSync10(settingsFile) ? JSON.parse(readFileSync6(settingsFile, "utf8")) : {};
+  const settings = existsSync10(settingsFile) ? JSON.parse(readFileSync7(settingsFile, "utf8")) : {};
   const current = settings.statusLine;
   if (opts.undo) {
-    const prev = existsSync10(saved) ? JSON.parse(readFileSync6(saved, "utf8")) : {};
+    const prev = existsSync10(saved) ? JSON.parse(readFileSync7(saved, "utf8")) : {};
     if (prev.previous) settings.statusLine = { type: "command", command: prev.previous, ...prev.refreshInterval ? { refreshInterval: prev.refreshInterval } : {} };
     else delete settings.statusLine;
     writeFileSync6(settingsFile, JSON.stringify(settings, null, 2) + "\n");
     const bin2 = join8(homedir5(), ".local", "bin", "braid");
     return [`restored the previous status line in ${settingsFile}`, ...codexHooks(bin2, true), ...agyHooks(bin2, true)];
   }
-  writePointer();
+  writePointer({ force: true });
   const bin = join8(homedir5(), ".local", "bin");
   mkdirSync6(bin, { recursive: true });
   writeFileSync6(join8(bin, "braid"), SHIM);
@@ -3269,7 +3433,7 @@ function init(cwd) {
 
 // src/brain.ts
 import { randomUUID as randomUUID3 } from "node:crypto";
-import { readFileSync as readFileSync7 } from "node:fs";
+import { readFileSync as readFileSync8 } from "node:fs";
 
 // src/load.ts
 import { existsSync as existsSync11, readdirSync as readdirSync3 } from "node:fs";
@@ -3306,7 +3470,7 @@ function checkName(name) {
     throw new Error(`${name} cannot name an agent: use letters, digits, - and _, with a letter after f (as in accountant), so it reads as no session id`);
 }
 function readSpec(path2) {
-  const spec = JSON.parse(readFileSync7(path2, "utf8"));
+  const spec = JSON.parse(readFileSync8(path2, "utf8"));
   const ok = (t) => {
     const x = t;
     return !!x && (typeof x.copy === "string" || typeof x.user === "string" && typeof x.assistant === "string");
@@ -3962,6 +4126,15 @@ function verify(repo, session) {
         problems.push(`loads: Claude Code reads ${resumed.length} lines to resume the transcript and ${forked.length} from a fork; they differ from line ${i + 1}: ${(resumed[i] ?? forked[i] ?? "").slice(0, 120)}`);
       } else checked.push(`loads: ${resumed.length} lines${since}, the same in a fork as in the transcript`);
     } else checked.push(`loads: ${written.length} messages${since}, the same after a fork`);
+  } else if (head && format === "antigravity") {
+    const fork = forkRecords(all, stored, head);
+    const read = asModelRead(withKept(fork, all), ANTIGRAVITY, []);
+    const { steps, of } = agySteps(read);
+    const stepProblem = checkSteps(read, steps, of);
+    if (stepProblem) problems.push(`loads: ${stepProblem}`);
+    const db = checkConversation(session);
+    if (db?.problem) problems.push(`loads: ${db.problem}`);
+    if (!stepProblem && !db?.problem) checked.push(`loads: ${steps.length} steps in a fork${db ? `, and ${db.steps} in agy's database` : ""}`);
   }
   const ids = /* @__PURE__ */ new Set([...all.keys(), ...[...agents2.values()].flat().map((r) => r.id)]);
   const orphans = [...stored, ...[...agents2.values()].flat()].filter((r) => typeof r.parentId === "string" && !ids.has(r.parentId));
@@ -3997,8 +4170,11 @@ export PATH="${bin}:$PATH"
   const repo = where(input, session);
   register(repo, session, transcript, input.agent, input.cwd);
   inBackground(["save", "--pending"]);
-  const message2 = input.source === "resume" ? recap(repo, session, input.agent ?? "claude-code") : "";
-  return message2 ? JSON.stringify({ systemMessage: message2 }) : "";
+  const notes = [
+    input.source === "resume" ? recap(repo, session, input.agent ?? "claude-code") : "",
+    input.agent !== "antigravity" && agyInstalled() && !agyHooked() ? "braid: Antigravity CLI is on this machine without braid's hooks; run braid init to save its sessions too" : ""
+  ].filter(Boolean);
+  return notes.length ? JSON.stringify({ systemMessage: notes.join("\n") }) : "";
 }
 function recap(repo, session, agent) {
   const state = loadState(repo, session);
@@ -4045,7 +4221,7 @@ function sessionEnd(input) {
 }
 
 // src/migrate.ts
-import { existsSync as existsSync15, readdirSync as readdirSync6, readFileSync as readFileSync8 } from "node:fs";
+import { existsSync as existsSync15, readdirSync as readdirSync6, readFileSync as readFileSync9 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
 import { join as join12 } from "node:path";
 var oldHome = () => process.env.BRAID_HOME || join12(homedir7(), ".braid");
@@ -4070,7 +4246,7 @@ function migrate(home2 = oldHome()) {
   const opts = { gitDir: store };
   const old = (session) => {
     const file2 = join12(states, `${session}.json`);
-    return existsSync15(file2) ? JSON.parse(readFileSync8(file2, "utf8")) : void 0;
+    return existsSync15(file2) ? JSON.parse(readFileSync9(file2, "utf8")) : void 0;
   };
   const byConv = /* @__PURE__ */ new Map();
   for (const { ref } of forEachRef(["refs/sessions/"], opts)) {
@@ -4112,7 +4288,7 @@ function waitingToMove(home2 = oldHome()) {
   return readdirSync6(states).some((f) => {
     if (!f.endsWith(".json")) return false;
     try {
-      const s = JSON.parse(readFileSync8(join12(states, f), "utf8"));
+      const s = JSON.parse(readFileSync9(join12(states, f), "utf8"));
       return (s.chunks ?? 0) > 0;
     } catch {
       return false;
@@ -4142,12 +4318,12 @@ function render(s, paint = plain) {
 
 // src/statusline.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
-import { existsSync as existsSync16, readFileSync as readFileSync9 } from "node:fs";
+import { existsSync as existsSync16, readFileSync as readFileSync10 } from "node:fs";
 import { join as join13 } from "node:path";
 function previous(stdin) {
   const file2 = join13(configDir(), "statusline.json");
   if (!existsSync16(file2)) return "";
-  const { previous: previous2 } = JSON.parse(readFileSync9(file2, "utf8"));
+  const { previous: previous2 } = JSON.parse(readFileSync10(file2, "utf8"));
   if (!previous2 || isBraidLine(previous2)) return "";
   const r = spawnSync2("sh", ["-c", previous2], { input: stdin, encoding: "utf8", timeout: 3e3 });
   return (r.stdout ?? "").trimEnd();
@@ -4180,8 +4356,9 @@ var HELP = `braid ${VERSION}: efficient session manager
 Saves every Claude Code, Codex and Antigravity CLI session, as it happens, in the project it runs in:
 .braid/sessions/<id>.jsonl.gz, one record per line, each image in it kept once in .braid/blobs,
 in a folder git does not see. Each command
-works on the session it runs in ($BRAID_SESSION, else Claude Code's $CLAUDE_CODE_SESSION_ID or
-Codex's $CODEX_THREAD_ID), or the one named with --session <id>.
+works on the session it runs in ($BRAID_SESSION, else Claude Code's $CLAUDE_CODE_SESSION_ID,
+Codex's $CODEX_THREAD_ID or Antigravity CLI's $ANTIGRAVITY_CONVERSATION_ID), or the one named with
+--session <id>.
 
   braid init                  this machine: the braid command, the status line, braid's hooks in
                               Codex and Antigravity CLI when they are installed; and this project's
@@ -4196,7 +4373,7 @@ Codex's $CODEX_THREAD_ID), or the one named with --session <id>.
                               the end of its turn n, in a new window; with none, this one. A prompt, last,
                               is the fork's first message: braid fork .5 "try the other approach"
     --to codex|claude-code|antigravity   as a new session of that agent's (by default the agent it runs in);
-                              into antigravity (or agy), only a session agy wrote
+                              --to agy is short for --to antigravity
     --new                     another session, even when the same fork was written before
   braid export [<session>|--all] [--after <n>]   a session as text for an agent to read, each turn under
                               its name; --all: every conversation the project keeps; --after: only the
@@ -4222,7 +4399,7 @@ Codex's $CODEX_THREAD_ID), or the one named with --session <id>.
 `;
 function readStdin() {
   try {
-    return readFileSync10(0, "utf8");
+    return readFileSync11(0, "utf8");
   } catch {
     return "";
   }
@@ -4275,10 +4452,6 @@ function main(argv) {
       to: { type: "string" },
       agent: { type: "string" },
       detached: { type: "boolean" },
-      record: { type: "string" },
-      skip: { type: "string" },
-      instruction: { type: "string" },
-      strategy: { type: "string" },
       all: { type: "boolean" },
       pending: { type: "boolean" },
       undo: { type: "boolean" },

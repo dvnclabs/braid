@@ -201,7 +201,7 @@ const withProvider = (line: Line): Line => ({ ...line, payload: { model_provider
  * notes on them, with reasoning only `to`'s provider wrote, a failed call's
  * result as its text, and paths moved by `pairs`.
  */
-function asModelRead(records: Rec[], to: Harness, pairs: [string, string][]): Rec[] {
+export function asModelRead(records: Rec[], to: Harness, pairs: [string, string][]): Rec[] {
   return linear(resultsFirst(batched(forModel(rewrite(asCodexShowed(asClaudeCodeShowed(records), to.agent), pairs), to.provider).map(asText))));
 }
 
@@ -255,7 +255,7 @@ function withResponses(path: Rec[], records: Rec[]): Rec[] {
  * Code compaction at its start kept, which Claude Code puts back after it, and
  * each response on it whole.
  */
-function withKept(fork: ForkRecords, all: Map<string, Rec>): Rec[] {
+export function withKept(fork: ForkRecords, all: Map<string, Rec>): Rec[] {
   const kept = fork.path[0] ? keptUuids(ownLine(fork.path[0])).flatMap((u) => (all.has(u) ? [all.get(u)!] : [])) : [];
   return withResponses(kept.length ? [...fork.path.slice(0, 2), ...kept, ...fork.path.slice(2)] : fork.path, [...all.values()]);
 }

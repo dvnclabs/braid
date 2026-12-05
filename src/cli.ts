@@ -29,8 +29,9 @@ const HELP = `braid ${VERSION}: efficient session manager
 Saves every Claude Code, Codex and Antigravity CLI session, as it happens, in the project it runs in:
 .braid/sessions/<id>.jsonl.gz, one record per line, each image in it kept once in .braid/blobs,
 in a folder git does not see. Each command
-works on the session it runs in ($BRAID_SESSION, else Claude Code's $CLAUDE_CODE_SESSION_ID or
-Codex's $CODEX_THREAD_ID), or the one named with --session <id>.
+works on the session it runs in ($BRAID_SESSION, else Claude Code's $CLAUDE_CODE_SESSION_ID,
+Codex's $CODEX_THREAD_ID or Antigravity CLI's $ANTIGRAVITY_CONVERSATION_ID), or the one named with
+--session <id>.
 
   braid init                  this machine: the braid command, the status line, braid's hooks in
                               Codex and Antigravity CLI when they are installed; and this project's
@@ -45,7 +46,7 @@ Codex's $CODEX_THREAD_ID), or the one named with --session <id>.
                               the end of its turn n, in a new window; with none, this one. A prompt, last,
                               is the fork's first message: braid fork .5 "try the other approach"
     --to codex|claude-code|antigravity   as a new session of that agent's (by default the agent it runs in);
-                              into antigravity (or agy), only a session agy wrote
+                              --to agy is short for --to antigravity
     --new                     another session, even when the same fork was written before
   braid export [<session>|--all] [--after <n>]   a session as text for an agent to read, each turn under
                               its name; --all: every conversation the project keeps; --after: only the
@@ -138,10 +139,6 @@ function main(argv: string[]): number {
       to: { type: "string" },
       agent: { type: "string" },
       detached: { type: "boolean" },
-      record: { type: "string" },
-      skip: { type: "string" },
-      instruction: { type: "string" },
-      strategy: { type: "string" },
       all: { type: "boolean" },
       pending: { type: "boolean" },
       undo: { type: "boolean" },

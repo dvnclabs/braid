@@ -4,6 +4,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { agyTranscript } from "./antigravity.ts";
 import type { Format } from "./transcript.ts";
 
 export interface Entry {
@@ -20,17 +21,20 @@ function file(session: string): string | undefined {
 /**
  * The agent session a command runs in: the one braid's session-start hook
  * named, else the one the agent names to the commands it runs (Claude Code's
- * CLAUDE_CODE_SESSION_ID, Codex's CODEX_THREAD_ID), as in a session that
- * started before braid was installed. BRAID_SESSION set empty names none.
+ * CLAUDE_CODE_SESSION_ID, Codex's CODEX_THREAD_ID, Antigravity CLI's
+ * ANTIGRAVITY_CONVERSATION_ID), as in a session that started before braid was
+ * installed. BRAID_SESSION set empty names none.
  */
 export function currentSession(): string | undefined {
-  return (process.env.BRAID_SESSION ?? process.env.CLAUDE_CODE_SESSION_ID ?? process.env.CODEX_THREAD_ID) || undefined;
+  return (process.env.BRAID_SESSION ?? process.env.CLAUDE_CODE_SESSION_ID ?? process.env.CODEX_THREAD_ID ?? process.env.ANTIGRAVITY_CONVERSATION_ID) || undefined;
 }
 
-/** The agent a command runs in: Claude Code names its session to the commands it runs, and so does Codex. */
-export function currentAgent(): "claude-code" | "codex" | undefined {
+/** The agent a command runs in: Claude Code, Codex and Antigravity CLI each name their session to the commands they run. */
+export function currentAgent(): Format | undefined {
+  if (process.env.BRAID_SESSION === "") return undefined;
   if (process.env.BRAID_SESSION || process.env.CLAUDE_CODE_SESSION_ID) return "claude-code";
-  return process.env.CODEX_THREAD_ID ? "codex" : undefined;
+  if (process.env.CODEX_THREAD_ID) return "codex";
+  return process.env.ANTIGRAVITY_CONVERSATION_ID ? "antigravity" : undefined;
 }
 
 const list = (dir: string): string[] => {
@@ -58,7 +62,8 @@ export function transcriptOf(session: string): string | undefined {
     const name = list(dir).find((f) => f.startsWith("rollout-") && f.endsWith(`-${session}.jsonl`));
     if (name) return join(dir, name);
   }
-  return undefined;
+  const agy = agyTranscript(session);
+  return existsSync(agy) ? agy : undefined;
 }
 
 const claudeProjects = () => join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects");

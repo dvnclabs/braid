@@ -35,6 +35,6 @@ An agent is a session that braid writes under a name. Its turns, like those of a
 5. **Run `braid create <name> --from <spec.json>`.**
    - For an agent that already exists, braid adds the spec's turns after its last one. Write only what is new since the agent was built: for each session `braid agents` lists, read the rest with `braid export <session> --after <n>`.
    - Each version of an agent stays: `braid fork <name>.<n>` starts it as it was after turn n.
-6. **Tell the user how to start it.** `braid fork <name>` starts it in Claude Code, and `--to codex` starts it in Codex. `braid fork <name> "<a first question>"` starts it with that question in place of its kickoff. Each start is a fresh copy: what one start learns stays in that copy until you add it to the agent with `braid create`.
+6. **Tell the user how to start it.** `braid fork <name>` starts it in Claude Code, `--to codex` in Codex, and `--to agy` in Antigravity CLI. `braid fork <name> "<a first question>"` starts it with that question in place of its kickoff. Each start is a fresh copy: what one start learns stays in that copy until you add it to the agent with `braid create`.
 
 If `braid` is not on PATH, run `node "$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/braid/cli")"` in its place.

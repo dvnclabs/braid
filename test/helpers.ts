@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
+export { decode as protobuf, field } from "../src/protobuf.ts";
 
 const CLI = resolve(import.meta.dirname, "..", "src", "cli.ts");
 
@@ -258,7 +259,7 @@ export function agyDb(home: string, id: string, steps: number): DatabaseSync {
   const file = join(agyHome(home), "conversations", `${id}.db`);
   mkdirSync(dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
-  db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
+  db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA user_version=1");
   db.exec("CREATE TABLE `trajectory_meta` (`trajectory_id` text,`cascade_id` text,`trajectory_type` integer,`source` integer,PRIMARY KEY (`trajectory_id`))");
   db.exec("CREATE TABLE `steps` (`idx` integer,`step_type` integer NOT NULL DEFAULT 0,`status` integer NOT NULL DEFAULT 0,`step_payload` blob,PRIMARY KEY (`idx`))");
   db.exec("CREATE TABLE `gen_metadata` (`idx` integer,`data` blob,`size` integer NOT NULL DEFAULT 0,PRIMARY KEY (`idx`))");
@@ -270,48 +271,12 @@ export function agyDb(home: string, id: string, steps: number): DatabaseSync {
   return db;
 }
 
-/** agy's index of its conversations, each with the workspace it ran in. */
-export function agyIndex(home: string, conversations: [id: string, workspace: string][]): void {
+/** agy's index of its conversations, each with its workspace and optional title and parent conversation id. */
+export function agyIndex(home: string, conversations: [id: string, workspace: string, title?: string, parentId?: string][]): void {
   mkdirSync(agyHome(home), { recursive: true });
   const db = new DatabaseSync(join(agyHome(home), "conversation_summaries.db"));
-  db.exec("CREATE TABLE IF NOT EXISTS `conversation_summaries` (`conversation_id` text,`title` text NOT NULL DEFAULT \"\",`workspace_uris` text NOT NULL,PRIMARY KEY (`conversation_id`))");
-  for (const [id, workspace] of conversations) db.prepare("INSERT INTO conversation_summaries (conversation_id, workspace_uris) VALUES (?, ?)").run(id, JSON.stringify([pathToFileURL(workspace).href]));
+  db.exec("CREATE TABLE IF NOT EXISTS `conversation_summaries` (`conversation_id` text,`title` text NOT NULL DEFAULT \"\",`workspace_uris` text NOT NULL,`parent_conversation_id` text NOT NULL DEFAULT \"\",PRIMARY KEY (`conversation_id`))");
+  for (const [id, workspace, title = "", parentId = ""] of conversations)
+    db.prepare("INSERT INTO conversation_summaries (conversation_id, title, workspace_uris, parent_conversation_id) VALUES (?, ?, ?, ?)").run(id, title, JSON.stringify([pathToFileURL(workspace).href]), parentId);
   db.close();
-}
-
-/** A protobuf message's fields by number, in order: varints as numbers, the rest as bytes (read again for a nested message). */
-export function protobuf(buf: Uint8Array): Map<number, (number | Buffer)[]> {
-  const out = new Map<number, (number | Buffer)[]>();
-  const b = Buffer.from(buf);
-  let i = 0;
-  const varint = () => {
-    let v = 0;
-    let scale = 1;
-    for (;;) {
-      const c = b[i++]!;
-      v += (c & 0x7f) * scale;
-      scale *= 0x80;
-      if (!(c & 0x80)) return v;
-    }
-  };
-  while (i < b.length) {
-    const tag = varint();
-    const [field, wire] = [Math.floor(tag / 8), tag % 8];
-    let value: number | Buffer;
-    if (wire === 0) value = varint();
-    else if (wire === 2) {
-      const n = varint();
-      value = b.subarray(i, i + n);
-      i += n;
-    } else throw new Error(`protobuf: wire type ${wire} is not one braid writes`);
-    out.set(field, [...(out.get(field) ?? []), value]);
-  }
-  return out;
-}
-
-/** The field at a path of field numbers in a protobuf message, as text: [19, 2] is a step's prompt. */
-export function field(buf: Uint8Array, path: number[]): string | undefined {
-  let at: number | Buffer | undefined = Buffer.from(buf);
-  for (const n of path) at = at instanceof Buffer ? protobuf(at).get(n)?.[0] : undefined;
-  return at instanceof Buffer ? at.toString("utf8") : at === undefined ? undefined : String(at);
 }

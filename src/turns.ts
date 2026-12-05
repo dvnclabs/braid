@@ -88,7 +88,7 @@ export function leftOut(repo: Repo, from: { session: string; turn: number }, rec
   return at < 0 ? 0 : Math.max(0, from.turn - records.slice(0, at + 1).filter(startsTurn).length);
 }
 
-const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "edit", "write", "write_file"]);
+const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "edit", "write", "write_file", "edit_file"]);
 
 /** The files a patch in Codex's format adds, updates, deletes or moves to. */
 export function patchedFiles(patch: string): string[] {

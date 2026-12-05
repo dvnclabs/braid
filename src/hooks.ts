@@ -5,6 +5,7 @@
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { agyHooked, agyInstalled } from "./antigravity.ts";
 import { ago } from "./records.ts";
 import { repoFor, type Repo } from "./repo.ts";
 import { recordSession } from "./registry.ts";
@@ -53,8 +54,11 @@ export function sessionStart(input: HookInput): string {
   // A session that crashed, or was force-quit, before its hooks saved its last lines: saved now, whichever it was.
   inBackground(["save", "--pending"]);
   // Coming back to a session: what it is about, for you. The model gets none of it.
-  const message = input.source === "resume" ? recap(repo, session, input.agent ?? "claude-code") : "";
-  return message ? JSON.stringify({ systemMessage: message }) : "";
+  const notes = [
+    input.source === "resume" ? recap(repo, session, input.agent ?? "claude-code") : "",
+    input.agent !== "antigravity" && agyInstalled() && !agyHooked() ? "braid: Antigravity CLI is on this machine without braid's hooks; run braid init to save its sessions too" : "",
+  ].filter(Boolean);
+  return notes.length ? JSON.stringify({ systemMessage: notes.join("\n") }) : "";
 }
 
 /**

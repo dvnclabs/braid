@@ -2,7 +2,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
-import { agySessions } from "./antigravity.ts";
+import { agySessions, agyTitle } from "./antigravity.ts";
 import { appendRecords, readAgents, readRecords } from "./store.ts";
 import { config } from "./git.ts";
 import { about, lastTurn, withBraid, type Actor, type Rec } from "./records.ts";
@@ -116,6 +116,10 @@ export function save(repo: Repo, session: string, transcript?: string, opts: { a
       if (final) break;
       window = read();
       if (!window) break;
+    }
+    if (format === "antigravity" && state.chunks > 0) {
+      const title = agyTitle(session);
+      if (title) Object.assign(state, about([{ type: "metadata", id: "", title }], state));
     }
     saveState(repo, state);
     // A session's first save, or one saved before braid counted turns: its turns, counted in its file, after those it leaves out.

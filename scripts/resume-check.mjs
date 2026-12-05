@@ -37,9 +37,14 @@
 // compared byte for byte, input and tools, but for the ids Codex gives the
 // messages it adds to each request, which it derives from the session's id.
 //
-// Usage: node scripts/resume-check.mjs [--to codex|antigravity] <transcript.jsonl>...
+// An Antigravity CLI transcript given (.../brain/<id>/.system_generated/logs/transcript_full.jsonl)
+// works the same way: braid saves it, agy resumes a snapshot of the original database, and the
+// target agent (Claude Code, Codex, or agy) resumes the fork. Since agy's transcript does not
+// record call ids, cross-agent comparison pairs calls and results by position.
+//
+// Usage: node scripts/resume-check.mjs [--to codex|antigravity|agy] <transcript.jsonl>...
 // Needs `claude` on PATH (and `codex`, or CODEX=<path>, for --to codex and for rollouts; `agy`, or AGY=<path>, for
-// --to antigravity), Node 22.13 or later for agy's SQLite, and dist/braid.mjs built (npm run build).
+// --to antigravity and agy transcripts), Node 22.13 or later for agy's SQLite, and dist/braid.mjs built (npm run build).
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -49,10 +54,11 @@ import { fileURLToPath } from "node:url";
 
 const BRAID = resolve(dirname(fileURLToPath(import.meta.url)), "..", "dist", "braid.mjs");
 const argv = process.argv.slice(2);
-const to = argv[0] === "--to" ? argv[1] : "claude-code";
+const rawTo = argv[0] === "--to" ? argv[1] : "claude-code";
+const to = rawTo === "agy" ? "antigravity" : rawTo;
 const files = argv[0] === "--to" ? argv.slice(2) : argv;
 if (!files.length || !["claude-code", "codex", "antigravity"].includes(to)) {
-  console.error("usage: node scripts/resume-check.mjs [--to codex|antigravity] <transcript.jsonl>...");
+  console.error("usage: node scripts/resume-check.mjs [--to codex|antigravity|agy] <transcript.jsonl>...");
   process.exit(2);
 }
 
@@ -72,8 +78,46 @@ function lastCwd(file) {
   return cwd;
 }
 
-/** Whether a transcript is a Codex rollout, which starts with the session's metadata. */
-const isRollout = (file) => /^\{[^\n]*"type":"session_meta"/.test(readFileSync(file, "utf8").slice(0, 4096));
+/** Which agent wrote a transcript, from its first line. */
+function agentOf(file) {
+  const head = readFileSync(file, "utf8").slice(0, 4096);
+  if (/^\{"step_index":/.test(head)) return "antigravity";
+  return /^\{[^\n]*"type"\s*:\s*"session_meta"/.test(head) ? "codex" : "claude-code";
+}
+
+/** For an agy transcript under .../brain/<id>/.system_generated/logs/transcript_full.jsonl: its id, root, db and workspace. */
+function agySource(file) {
+  const m = /\/brain\/([^/]+)\/\.system_generated\/logs\/transcript_full\.jsonl$/.exec(resolve(file));
+  if (!m) return undefined;
+  const session = m[1];
+  const root = resolve(dirname(file), "..", "..", "..", "..");
+  const dbPath = join(root, "conversations", `${session}.db`);
+  let cwd;
+  const index = join(root, "conversation_summaries.db");
+  if (existsSync(index)) {
+    const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+    const db = new DatabaseSync(index, { readOnly: true });
+    try {
+      const row = db.prepare("SELECT workspace_uris AS uris FROM conversation_summaries WHERE conversation_id = ?").get(session);
+      if (row?.uris) cwd = fileURLToPath(String(JSON.parse(String(row.uris))[0]));
+    } catch {} finally {
+      db.close();
+    }
+  }
+  return { session, dbPath, cwd };
+}
+
+/** Snapshots an agy SQLite database (including WAL) to `target`. */
+function snapshotDb(source, target) {
+  mkdirSync(dirname(target), { recursive: true });
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const db = new DatabaseSync(source, { readOnly: true });
+  try {
+    db.exec(`VACUUM INTO '${target.replace(/'/g, "''")}'`);
+  } finally {
+    db.close();
+  }
+}
 
 /** Resumes a session with Claude Code against a local server, and returns the first request it makes to the model. */
 async function resumeRequest(config, cwd, session) {
@@ -196,7 +240,9 @@ function fromClaude(req) {
         if (m.role === "system") return typed(t) !== t ? [`user: ${typed(t)}`] : [];
         if (peer(t)) return [`user: ${peer(t)}`];
         if (note(t) || !t || (m.role === "assistant" && t === "No response requested.")) return [];
-        return [`${m.role}: ${typed(t)}`];
+        // An agy CHECKPOINT's transcript wraps its <summary>...</summary> in a "# Resuming from a compaction" frame.
+        const compact = m.role === "user" && t.startsWith("# Resuming from a compaction\n") ? /<summary>[\s\S]*<\/summary>/.exec(t)?.[0] : undefined;
+        return [`${m.role}: ${compact ?? typed(t)}`];
       }
       if (b.type === "image") return [`${m.role}: [image]`];
       if (b.type === "tool_use") return [`call ${b.id} ${b.name} ${args(b.input)}`];
@@ -353,13 +399,30 @@ function inCallOrder(items) {
   return out;
 }
 
+/** Replaces call ids by their order of appearance: agy's transcript does not record call ids, so cross-agent forks from agy synthesize them. */
+function anonymousIds(items) {
+  const map = new Map();
+  const idFor = (id) => {
+    if (!map.has(id)) map.set(id, `#${map.size}`);
+    return map.get(id);
+  };
+  return items.map((l) => {
+    const c = /^call (\S+) ([\s\S]*)$/.exec(l);
+    if (c) return `call ${idFor(c[1])} ${c[2]}`;
+    const r = /^result (\S+):([\s\S]*)$/.exec(l);
+    if (r) return `result ${idFor(r[1])}:${r[2]}`;
+    return l;
+  });
+}
+
 /** Compares the conversation of two requests, `a` resuming the original and `b` the fork, with the rollout each Codex one read. */
 function compareConversation(a, b, rollouts) {
   const recorded = (l) => !l.endsWith(`: ${UNRECORDED}`);
   // agy takes a batch's results in the order of its calls, which braid writes them in for it.
   const order = b.contents ? inCallOrder : (items) => items;
-  const x = order(conversationOf(a, rollouts.a).filter(recorded));
-  const y = order(conversationOf(b, rollouts.b).filter(recorded));
+  const anon = a.contents && !b.contents ? anonymousIds : (items) => items;
+  const x = anon(order(conversationOf(a, rollouts.a).filter(recorded)));
+  const y = anon(order(conversationOf(b, rollouts.b).filter(recorded)));
   // Claude Code is the one that sends a call otherwise: unmoved and added apply to its side.
   const match = (l, m) => (a.messages ? same(l, m) : same(m, l));
   const at = x.findIndex((l, i) => y[i] === undefined || !match(l, y[i]));
@@ -396,14 +459,22 @@ function compare(a, b, keys = ["messages", "system", "tools"]) {
 
 let failed = 0;
 for (const file of files) {
-  const fromCodexSession = isRollout(file);
-  const session = fromCodexSession ? /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/.exec(file)?.[1] : basename(file, ".jsonl");
+  const from = agentOf(file);
+  const agy = from === "antigravity" ? agySource(file) : undefined;
+  const session =
+    from === "antigravity" ? agy?.session
+    : from === "codex" ? /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/.exec(file)?.[1]
+    : basename(file, ".jsonl");
   if (!session) {
-    console.log(`${file}\n  skipped: no session id in the rollout's name`);
+    console.log(`${file}\n  skipped: could not find session id from file path`);
     continue;
   }
-  const cwd = lastCwd(file);
+  const cwd = from === "antigravity" ? agy?.cwd : lastCwd(file);
   console.log(`${session.slice(0, 8)} (${file})`);
+  if (from === "antigravity" && (!agy?.dbPath || !existsSync(agy.dbPath))) {
+    console.log(`  skipped: agy database ${agy?.dbPath ?? "(none)"} is not on this machine`);
+    continue;
+  }
   if (!cwd || !existsSync(cwd)) {
     console.log(`  skipped: the session's directory ${cwd ?? "(none)"} is not on this machine`);
     continue;
@@ -416,15 +487,25 @@ for (const file of files) {
     spawnSync("git", ["init", "-q"], { cwd: code });
     braid("init");
     // A copy for braid to save, and the same copy where the agent looks for the original.
-    const saved = join(copy, fromCodexSession ? basename(file) : `${session}.jsonl`);
+    const saved = join(copy, from === "codex" ? basename(file) : `${session}.jsonl`);
     cpSync(file, saved);
-    // Codex finds a rollout by its id under the day its name starts with.
-    const day = /^rollout-(\d{4})-(\d{2})-(\d{2})T/.exec(basename(file))?.slice(1) ?? [];
-    const original = fromCodexSession ? join(codexHome, "sessions", ...day, basename(file)) : join(config, "projects", project(realpathSync(cwd)), `${session}.jsonl`);
-    mkdirSync(dirname(original), { recursive: true });
-    cpSync(saved, original);
-    const sidecar = file.replace(/\.jsonl$/, "");
-    if (existsSync(sidecar)) cpSync(sidecar, join(copy, session), { recursive: true });
+    let original;
+    if (from === "antigravity") {
+      original = join(home, ".gemini", "antigravity-cli", "conversations", `${session}.db`);
+      snapshotDb(agy.dbPath, original);
+    } else if (from === "codex") {
+      // Codex finds a rollout by its id under the day its name starts with.
+      const day = /^rollout-(\d{4})-(\d{2})-(\d{2})T/.exec(basename(file))?.slice(1) ?? [];
+      original = join(codexHome, "sessions", ...day, basename(file));
+      mkdirSync(dirname(original), { recursive: true });
+      cpSync(saved, original);
+    } else {
+      original = join(config, "projects", project(realpathSync(cwd)), `${session}.jsonl`);
+      mkdirSync(dirname(original), { recursive: true });
+      cpSync(saved, original);
+      const sidecar = file.replace(/\.jsonl$/, "");
+      if (existsSync(sidecar)) cpSync(sidecar, join(copy, session), { recursive: true });
+    }
     braid("save", "--session", session, "--transcript", saved);
     const verified = braid("verify", "--session", session);
     console.log(verified.stdout.trimEnd().replace(/^/gm, "  "));
@@ -436,22 +517,24 @@ for (const file of files) {
     // Each rollout as Codex reads it, before it resumes it and adds its own lines.
     const lines = (f) => readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
     const rolloutFile = to === "codex" ? readdirSync(join(codexHome, "sessions"), { recursive: true }).find((f) => String(f).endsWith(`${fork}.jsonl`)) : undefined;
-    const rollouts = { a: fromCodexSession ? lines(original) : [], b: rolloutFile ? lines(join(codexHome, "sessions", String(rolloutFile))) : [] };
+    const rollouts = { a: from === "codex" ? lines(original) : [], b: rolloutFile ? lines(join(codexHome, "sessions", String(rolloutFile))) : [] };
     const provider = (rollout) => rollout.find((l) => l.type === "session_meta")?.payload?.model_provider;
     const resume = (agent, id, rollout) => (agent === "codex" ? codexRequest(codexHome, cwd, id, provider(rollout)) : agent === "antigravity" ? agyRequest(home, cwd, id) : resumeRequest(config, cwd, id));
-    const a = await resume(fromCodexSession ? "codex" : "claude-code", session, rollouts.a);
+    const a = await resume(from, session, rollouts.a);
     const b = await resume(to, fork, rollouts.b);
-    if (!a || !b) throw new Error(`${a ? to : fromCodexSession ? "codex" : "claude-code"} made no request for the ${a ? "fork" : "original"}`);
+    if (!a || !b) throw new Error(`${a ? to : from} made no request for the ${a ? "fork" : "original"}`);
     // RESUME_CHECK_KEEP=<dir> keeps both requests, for a closer look.
     if (process.env.RESUME_CHECK_KEEP) {
       for (const [name, req] of [["original", a], ["fork", b], ["rollout", rollouts.a.length ? rollouts.a : rollouts.b]]) writeFileSync(join(process.env.RESUME_CHECK_KEEP, `${session}.${name}.json`), JSON.stringify(req));
     }
-    // Within one agent, the requests are compared byte for byte; across two, the conversation in them.
-    const across = (fromCodexSession ? "codex" : "claude-code") !== to;
-    const results = across ? [compareConversation(a, b, rollouts)] : fromCodexSession ? compare(madeIds(a, rollouts.a), madeIds(b, rollouts.b), ["input", "tools"]) : compare(a, b);
+    // Within Claude Code or Codex, requests are compared byte for byte; across agents or for agy (whose prompt notes stamp the time), the conversation.
+    const results =
+      from !== to || from === "antigravity" ? [compareConversation(a, b, rollouts)]
+      : from === "codex" ? compare(madeIds(a, rollouts.a), madeIds(b, rollouts.b), ["input", "tools"])
+      : compare(a, b);
     const size = (r) => (r.messages ? `${r.messages.length} messages` : r.contents ? `${r.contents.length} contents` : `${r.input.length} items`);
     const who = (agent) => (agent === "codex" ? "Codex" : agent === "antigravity" ? "Antigravity CLI" : "Claude Code");
-    console.log(`  ${who(fromCodexSession ? "codex" : "claude-code")} resumes the original with ${size(a)}, ${who(to)} the fork with ${size(b)}:`);
+    console.log(`  ${who(from)} resumes the original with ${size(a)}, ${who(to)} the fork with ${size(b)}:`);
     for (const r of results) console.log(`    ${r.ok ? "✓" : "✗"} ${r.text}`);
     if (verified.status !== 0 || results.some((r) => !r.ok)) failed++;
   } catch (e) {

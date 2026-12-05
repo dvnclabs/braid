@@ -1192,12 +1192,16 @@ test("Antigravity CLI sessions save as they happen, from braid's hooks in agy, w
   must(s.env, repo, "git", ["commit", "--quiet", "--allow-empty", "-m", "initial"]);
   const home = s.env.HOME!;
   mkdirSync(agyHome(home), { recursive: true });
+  // A Claude Code session start notes when agy is on the machine without braid's hooks; after init adds them, it stays quiet.
+  const withoutHooks = braid(s.env, repo, ["hook", "session-start"], JSON.stringify({ session_id: ALICE, cwd: repo }));
+  assert.match(JSON.parse(withoutHooks.stdout).systemMessage, /Antigravity CLI is on this machine without braid's hooks/);
   const hooksFile = join(home, ".gemini", "config", "hooks.json");
   mkdirSync(dirname(hooksFile), { recursive: true });
   // A hook of the user's own, which braid leaves as it is.
   const mine = { notify: { Stop: [{ type: "command", command: "notify-me", timeout: 5 }] } };
   writeFileSync(hooksFile, JSON.stringify(mine));
   assert.match(braid(s.env, repo, ["init"]).stdout, /added braid's hooks to \S+\/\.gemini\/config\/hooks\.json, so braid saves Antigravity CLI sessions too; agy lists them under \/hooks/);
+  assert.equal(braid(s.env, repo, ["hook", "session-start"], JSON.stringify({ session_id: ALICE, cwd: repo })).stdout, "");
   type Hook = { command: string; timeout: number };
   const commands = () => {
     const { braid: ours, ...others } = JSON.parse(readFileSync(hooksFile, "utf8"));
@@ -1237,6 +1241,14 @@ test("Antigravity CLI sessions save as they happen, from braid's hooks in agy, w
   assert.equal(JSON.parse(readFileSync(stateFile, "utf8")).verified?.ok, true);
 
   assert.equal(braid(s.env, repo, ["log", ID]).stdout, "bd5d712a.1    Run the command: echo probe >> notes.txt, then say done.  (1 tool call)\n");
+  // Inside agy, ANTIGRAVITY_CONVERSATION_ID names the current session without --session.
+  assert.equal(braid(s.env, repo, ["log"], undefined, { ANTIGRAVITY_CONVERSATION_ID: ID }).stdout, "bd5d712a.1    Run the command: echo probe >> notes.txt, then say done.  (1 tool call)\n");
+  assert.match(braid(s.env, repo, ["status"], undefined, { ANTIGRAVITY_CONVERSATION_ID: ID }).stdout, /^braid · bd5d712a\.1 · Run the command/);
+  // An annotation title overrides the first prompt on the next save.
+  mkdirSync(join(agyHome(home), "annotations"), { recursive: true });
+  writeFileSync(join(agyHome(home), "annotations", `${ID}.pbtxt`), 'title:"Probe notes"\n');
+  braid(s.env, repo, ["save"], undefined, { ANTIGRAVITY_CONVERSATION_ID: ID });
+  assert.match(braid(s.env, repo, ["status"], undefined, { ANTIGRAVITY_CONVERSATION_ID: ID }).stdout, /^braid · bd5d712a\.1 · Probe notes\n/);
   const records = braid(s.env, repo, ["log", ID, "--records"]).stdout.split("\n").filter(Boolean).map((l) => l.replace(/^\S+\s+/, ""));
   assert.deepEqual(records.map((l) => l.slice(0, 50)), [
     "user      Run the command: echo probe >> notes.txt",
@@ -1244,9 +1256,9 @@ test("Antigravity CLI sessions save as they happen, from braid's hooks in agy, w
     "tool      Created At: 2026-11-27T15:24:43-08:00 Co",
     "assistant done",
   ]);
-  assert.match(braid(s.env, repo, ["sessions"]).stdout, /^bd5d712a\.1 +Run the command: echo probe >> notes\.txt, then say +antigravity +just now$/m);
+  assert.match(braid(s.env, repo, ["sessions"]).stdout, /^bd5d712a\.1 +Probe notes +antigravity +just now$/m);
   const v = braid(s.env, repo, ["verify", "--session", ID]);
-  assert.equal(v.stdout, "braid verify bd5d712a.1: ok\n  ✓ saved: 4 records of the transcript\n  ✓ file: 5 records, each with its parent\n");
+  assert.equal(v.stdout, "braid verify bd5d712a.1: ok\n  ✓ saved: 4 records of the transcript\n  ✓ loads: 4 steps in a fork\n  ✓ file: 5 records, each with its parent\n");
 });
 
 test("an Antigravity CLI session from before braid is found in agy's index; it forks into Claude Code and Codex, and into agy as a copy of its conversation up to the turn", () => {
@@ -1256,29 +1268,32 @@ test("an Antigravity CLI session from before braid is found in agy's index; it f
   const home = s.env.HOME!;
   const ID = "128db661-3227-4ad2-9603-a4cae42df805";
   const OTHER = "26d6fda5-b09a-4d40-86ae-596cfe5b8c37";
+  const CHILD = "a3c0f687-3ea5-4e63-a98b-ce5aa70dcd23";
   const elsewhere = join(s.root, "elsewhere");
   mkdirSync(elsewhere);
   const lines = agyFixture("session.jsonl");
   agyLines(home, ID, lines);
   agyLines(home, OTHER, agyFixture("headless.jsonl"));
-  // agy's index names the workspace of each conversation.
-  agyIndex(home, [[ID, repo], [OTHER, elsewhere]]);
+  agyLines(home, CHILD, agyFixture("headless.jsonl"));
+  // agy's index names the workspace and title of each conversation; child subagent rows are skipped.
+  agyIndex(home, [[ID, repo, "Create Notes And Read Files"], [OTHER, elsewhere], [CHILD, repo, "", ID]]);
   assert.match(braid(s.env, repo, ["init"]).stdout, /^braid: 1 earlier session of this project on this machine is not saved: braid save --all saves them$/m);
   // Saved in windows of a few steps, as a long transcript is.
   const all = braid(s.env, repo, ["save", "--all"], undefined, { BRAID_WINDOW_BYTES: "4000" });
-  assert.match(all.stdout, /; 1 saved now, 0 up to date already\n {2}128db661\.4 +List the files here.* {2}\(21 records saved\)\n/);
+  assert.match(all.stdout, /; 1 saved now, 0 up to date already\n {2}128db661\.4 +Create Notes And Read Files {2}\(21 records saved\)\n/);
   assert.deepEqual(braid(s.env, repo, ["log", ID]).stdout.split("\n").filter(Boolean).map((l) => l.replace(/ +/g, " ")), [
     "128db661.1 List the files here, read README.md, then create notes.txt containing the word hello. (1 file edited, 3 tool calls)",
     "128db661.2 Append the word world to notes.txt on a new line, then run cat notes.txt and tell me the output. (1 file edited, 2 tool calls)",
     "128db661.3 /compact",
     "128db661.4 What is in notes.txt? Answer from memory only.",
   ]);
-  assert.match(braid(s.env, repo, ["status", "--session", ID]).stdout, /^braid · 128db661\.4 · List the files here/);
+  assert.match(braid(s.env, repo, ["status", "--session", ID]).stdout, /^braid · 128db661\.4 · Create Notes And Read Files\n/);
   const sessions = braid(s.env, repo, ["sessions"]).stdout;
-  assert.match(sessions, /^128db661\.4 +List the files here.* antigravity +just now$/m);
+  assert.match(sessions, /^128db661\.4 +Create Notes And Read Files +antigravity +just now$/m);
   assert.doesNotMatch(sessions, /26d6fda5/, "a conversation of another folder is not this project's");
+  assert.doesNotMatch(sessions, /a3c0f687/, "a child subagent conversation is not saved as a top-level session");
   const v = braid(s.env, repo, ["verify", "--session", ID]);
-  assert.equal(v.stdout, "braid verify 128db661.4: ok\n  ✓ saved: 20 records of the transcript\n  ✓ file: 21 records, each with its parent\n");
+  assert.equal(v.stdout, "braid verify 128db661.4: ok\n  ✓ saved: 20 records of the transcript\n  ✓ loads: 17 steps in a fork\n  ✓ file: 21 records, each with its parent\n");
 
   // Into Claude Code from turn 2: what was said, each batch of calls before its results, agy's thinking left with Google.
   const there = join(s.root, "there");
@@ -1356,7 +1371,19 @@ test("an Antigravity CLI session from before braid is found in agy's index; it f
     `${f}.3 Now delete notes.txt.`,
   ]);
   assert.match(braid(s.env, repo, ["status", "--session", fork]).stdout, /\n {2}a fork of 128db661\.2\n/);
-  assert.equal(braid(s.env, repo, ["verify", "--session", fork]).stdout, `braid verify ${f}.3: ok\n  ✓ saved: 2 records of the transcript\n  ✓ file: 18 records, each with its parent\n`);
+  assert.equal(braid(s.env, repo, ["verify", "--session", fork]).stdout, `braid verify ${f}.3: ok\n  ✓ saved: 2 records of the transcript\n  ✓ loads: 15 steps in a fork, and 15 in agy's database\n  ✓ file: 18 records, each with its parent\n`);
+  // Inside agy, `braid fork .2` defaults to agy without --to or --session.
+  assert.match(braid(s.env, repo, ["fork", ".2", "--cwd", repo], undefined, { ANTIGRAVITY_CONVERSATION_ID: ID }).stdout, new RegExp(`is already an Antigravity CLI session, from an earlier fork\\.[\\s\\S]*&& agy --conversation ${fork}\\n`));
+  // verify catches a database agy would resume empty (user_version 0).
+  const bad = new DatabaseSync(copyFile);
+  bad.exec("PRAGMA user_version = 0");
+  bad.close();
+  const broken = braid(s.env, repo, ["verify", "--session", fork]);
+  assert.equal(broken.status, 1);
+  assert.match(broken.stdout, /✗ loads: agy's database has user_version 0/);
+  const fixed = new DatabaseSync(copyFile);
+  fixed.exec("PRAGMA user_version = 1");
+  fixed.close();
   // Asked for again, the fork is the same conversation; with a prompt, another, which agy starts with the prompt.
   assert.match(braid(s.env, repo, ["fork", "128db661.2", "--to", "agy", "--cwd", repo]).stdout, new RegExp(`^braid: the conversation up to 128db661\\.2 is already an Antigravity CLI session, from an earlier fork\\.[\\s\\S]*&& agy --conversation ${fork}\\n`));
   const prompted = /agy --conversation (\S+) -i 'Delete it again\.'\n$/.exec(braid(s.env, repo, ["fork", "128db661.2", "--to", "agy", "--cwd", repo, "Delete it again."]).stdout);
@@ -1503,6 +1530,11 @@ test("braid create builds an agent from the project's conversations: a session b
   const inCodex = braid(s.env, repo, ["fork", "accountant", "--to", "codex", "--cwd", repo], undefined, { CODEX_HOME: codexHome });
   assert.equal(inCodex.status, 0, inCodex.stderr);
   assert.match(inCodex.stdout, /codex resume \S+ 'Say what you know/);
+  const inAgy = braid(s.env, repo, ["fork", "accountant", "--to", "agy", "--cwd", repo]);
+  assert.equal(inAgy.status, 0, inAgy.stderr);
+  assert.match(inAgy.stdout, /agy --conversation \S+ -i 'Say what you know/);
+  const agyAgentId = /agy --conversation (\S+)/.exec(inAgy.stdout)![1]!;
+  assert.equal(braid(s.env, repo, ["verify", "--session", agyAgentId]).status, 0);
 
   // Building it again adds turns, versions of the agent; each version starts as it was.
   const more = join(s.root, "more.json");
