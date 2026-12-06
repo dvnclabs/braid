@@ -200,6 +200,14 @@
         <h2>One file per session</h2>
         <p>Each file holds a whole session. A fork, or a copy made with <code>/branch</code>, is saved as a session of its own with the history it came from, ready to read, search or train on.</p>
       </article>
+      <article class="feature" style="--dot: var(--violet)">
+        <h2>Agents from your conversations</h2>
+        <p><code>/braid:create accountant</code> has your agent read the project&#8217;s conversations and write an agent that knows what was decided and why, in the voice of the people who decided it. <code>braid fork accountant</code> starts a fresh copy in Claude Code, Codex or Antigravity CLI, and each rebuild keeps the versions before it.</p>
+      </article>
+      <article class="feature" style="--dot: var(--teal)">
+        <h2>Nothing lost in a crash</h2>
+        <p>braid saves at the end of each turn, and during a long turn at most every ten seconds. When an agent crashes or is force-quit, the next session to start on the machine saves what it wrote.</p>
+      </article>
     </section>
 
     <section class="split">
