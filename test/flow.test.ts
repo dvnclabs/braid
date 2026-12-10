@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -920,7 +921,9 @@ test("braid migrate moves conversations from braid 0.1's ~/.braid into the proje
   const store = join(home, ".git", "braid", "store");
   must(s.env, s.root, "git", ["init", "--quiet", home]);
   must(s.env, s.root, "git", ["init", "--quiet", "--bare", store]);
-  const g = (args: string[], input?: string) => must(s.env, s.root, "git", ["--git-dir", store, ...args], input).trim();
+  // braid 0.1 committed as the person: an identity of its own, so the commit does not depend on the machine's host name.
+  const who = { GIT_AUTHOR_NAME: "max", GIT_AUTHOR_EMAIL: "max@example.com", GIT_COMMITTER_NAME: "max", GIT_COMMITTER_EMAIL: "max@example.com" };
+  const g = (args: string[], input?: string) => must({ ...s.env, ...who }, s.root, "git", ["--git-dir", store, ...args], input).trim();
   const rec = (id: string, parentId: string | null, role: string, content: string) => JSON.stringify({ type: "message", id, parentId, role, content, ext: { braid: { session: ALICE } } });
   const blob = (text: string) => g(["hash-object", "-w", "--stdin"], text);
   const chunk1 = blob(`${rec("u1", null, "user", "Plan the cache.")}\n${rec("a1", "u1", "assistant", "An LRU.")}\n`);
@@ -1136,8 +1139,8 @@ test("a session that crashes or is force-quit loses nothing: braid saves during 
 
   // braid save --pending does the same, and says what it saved. A session saved to its last line is not pending, nor
   // is a fork braid wrote that nobody opened.
-  t.user("And a TTL?");
   const fork = /--resume (\S+)/.exec(braid(s.env, repo, ["fork", "5b0e2c1a.1", "--cwd", repo]).stdout)![1]!;
+  t.user("And a TTL?");
   const pending = braid(s.env, repo, ["save", "--pending"]);
   assert.equal(pending.stdout, "braid: saved 1 records of 5b0e2c1a.3, which its agent wrote after braid last saved it\n");
   assert.equal(braid(s.env, repo, ["save", "--pending"]).stdout, "");
@@ -1151,7 +1154,13 @@ test("a session that crashes or is force-quit loses nothing: braid saves during 
   assert.deepEqual(braid(s.env, repo, ["log", fork]).stdout.split("\n").filter(Boolean).map((l) => l.replace(/ +/g, " ")), [`${fork.slice(0, 8)}.1 Plan the cache.`, `${fork.slice(0, 8)}.2 Try a TTL.`]);
 });
 
-test("braid's launcher runs it with Node 22 or later, else bun; with neither, hooks do nothing and the session's start says so", () => {
+// The launcher looks for Node 22 or later in system folders too: on a machine with one there, or with bun there, it runs
+// braid in place of a test's stand-ins.
+const versionOf = (file: string) => Number(/^v?(\d+)/.exec(spawnSync(file, ["--version"], { encoding: "utf8" }).stdout ?? "")?.[1] ?? 0);
+const systemRuntime = ["/usr/local/bin/node", "/opt/homebrew/bin/node"].some((f) => existsSync(f) && versionOf(f) >= 22) || ["/usr/bin/bun", "/bin/bun"].some(existsSync);
+const onlyStandIns = { skip: systemRuntime && "this machine has Node 22 or later, or bun, in a system folder" };
+
+test("braid's launcher runs it with Node 22 or later, else bun; with neither, hooks do nothing and the session's start says so", onlyStandIns, () => {
   const s = sandbox();
   const launcher = join(import.meta.dirname, "..", "bin", "braid");
   const bin = join(s.root, "fake");
@@ -1167,12 +1176,15 @@ test("braid's launcher runs it with Node 22 or later, else bun; with neither, ho
   // Neither: the agent runs as it would without braid, told once, at the session's start.
   fake("node", `[ "$1" = --version ] && echo v12.22.9 && exit 0\necho "node $*"`);
   rmSync(join(bin, "bun"));
+  const old = join(s.env.HOME!, ".local", "node20", "bin");
+  mkdirSync(old, { recursive: true });
+  writeFileSync(join(old, "node"), `#!/bin/sh\n[ "$1" = --version ] && echo v20.19.0 && exit 0\necho "node20 $*"\n`, { mode: 0o755 });
   const start = run(["hook", "session-start"]);
   assert.equal(start.status, 0);
   assert.deepEqual(JSON.parse(start.stdout), { systemMessage: "braid is not saving this session: it needs Node 22 or later, or bun, and found Node 12" });
   assert.deepEqual([run(["hook", "post-tool-use"]).status, run(["hook", "post-tool-use"]).stdout], [0, ""]);
   const cli = run(["sessions"]);
-  assert.deepEqual([cli.status, cli.stderr], [1, "braid: needs Node 22 or later, or bun, and found Node 12\n"]);
+  assert.deepEqual([cli.status, cli.stderr], [1, "braid: needs Node 22 or later, or bun, and found Node 12\nbraid: BRAID_NODE=/path/to/node names a Node 22 or later to run it with\n"]);
 
   // The braid command braid init installs runs through the launcher.
   braid(s.env, s.root, ["init"]);
@@ -1181,6 +1193,79 @@ test("braid's launcher runs it with Node 22 or later, else bun; with neither, ho
   const direct = spawnSync("sh", [launcher, "version"], { env: s.env, encoding: "utf8" }).stdout;
   assert.match(direct, /^\d+\.\d+\.\d+\n$/);
   assert.equal(spawnSync(shim, ["version"], { env: s.env, encoding: "utf8" }).stdout, direct);
+});
+
+/** A copy of the launcher with an empty dist/braid.mjs, a HOME and a PATH of its own, and stand-ins for node that print the
+ * version they are asked for and say which of them ran. */
+function launcherLayout() {
+  const root = mkdtempSync(join(tmpdir(), "braid-launcher-"));
+  const home = join(root, "home");
+  const path = join(root, "path");
+  mkdirSync(join(root, "install", "bin"), { recursive: true });
+  mkdirSync(join(root, "install", "dist"), { recursive: true });
+  mkdirSync(home);
+  mkdirSync(path);
+  copyFileSync(join(import.meta.dirname, "..", "bin", "braid"), join(root, "install", "bin", "braid"));
+  chmodSync(join(root, "install", "bin", "braid"), 0o755);
+  writeFileSync(join(root, "install", "dist", "braid.mjs"), "");
+  // Only the stand-ins and the system's tools: no node, bun or version manager of this machine's.
+  const env = { HOME: home, PATH: `${path}:/usr/bin:/bin`, NVM_DIR: join(home, "nvm"), FNM_DIR: join(home, "fnm"), VOLTA_HOME: join(home, "volta"), XDG_DATA_HOME: join(home, "data") };
+  const node = (file: string, version: string) => {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `#!/bin/sh\nif [ "$1" = --version ]; then echo ${version}; exit 0; fi\necho "${version} $*"\n`);
+    chmodSync(file, 0o755);
+    return file;
+  };
+  const braid = (args: string[], extra: Record<string, string> = {}) => {
+    const r = spawnSync(join(root, "install", "bin", "braid"), args, { env: { ...env, ...extra }, encoding: "utf8" });
+    return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+  };
+  return { root, home, path, node, braid };
+}
+
+test("bin/braid runs the node on PATH when it is Node 22 or later", () => {
+  const l = launcherLayout();
+  l.node(join(l.path, "node"), "v22.18.0");
+  const r = l.braid(["status"]);
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, `v22.18.0 --max-old-space-size=16384 ${join(l.root, "install", "dist", "braid.mjs")} status\n`);
+});
+
+test("bin/braid passes over an older node on PATH for the newest Node 22 or later in a usual place", onlyStandIns, () => {
+  const l = launcherLayout();
+  l.node(join(l.path, "node"), "v12.22.9");
+  l.node(join(l.home, ".local", "node22", "bin", "node"), "v22.12.0");
+  l.node(join(l.home, ".local", "opt", "node-v24.22.1", "bin", "node"), "v24.22.1");
+  l.node(join(l.home, ".local", "opt", "node-v20.19.0", "bin", "node"), "v20.19.0");
+  l.node(join(l.home, "nvm", "versions", "node", "v23.1.0", "bin", "node"), "v23.1.0");
+  const r = l.braid(["hook", "stop"]);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /^v24\.22\.1 --max-old-space-size=16384 \S+braid\.mjs hook stop\n$/);
+});
+
+test("bin/braid finds Node 22 or later where nvm, fnm and volta install it", onlyStandIns, () => {
+  for (const at of [
+    ["nvm", "versions", "node", "v22.18.0", "bin", "node"],
+    ["fnm", "node-versions", "v22.18.0", "installation", "bin", "node"],
+    ["data", "fnm", "node-versions", "v22.18.0", "installation", "bin", "node"],
+    ["volta", "tools", "image", "node", "22.18.0", "bin", "node"],
+  ]) {
+    const l = launcherLayout();
+    l.node(join(l.path, "node"), "v18.20.0");
+    l.node(join(l.home, ...at), "v22.18.0");
+    assert.match(l.braid(["status"]).stdout, /^v22\.18\.0 /, at.join("/"));
+  }
+});
+
+test("bin/braid runs the Node BRAID_NODE names, before the node on PATH", () => {
+  const l = launcherLayout();
+  l.node(join(l.path, "node"), "v24.0.0");
+  const named = l.node(join(l.root, "elsewhere", "node"), "v22.20.0");
+  assert.match(l.braid(["status"], { BRAID_NODE: named }).stdout, /^v22\.20\.0 /);
+  // One older than 22, or missing, is passed over.
+  const old = l.node(join(l.root, "old", "node"), "v20.0.0");
+  assert.match(l.braid(["status"], { BRAID_NODE: old }).stdout, /^v24\.0\.0 /);
+  assert.match(l.braid(["status"], { BRAID_NODE: join(l.root, "missing") }).stdout, /^v24\.0\.0 /);
 });
 
 /** The lines of an agy transcript in test/fixtures, as agy wrote them, with personal paths taken out. */
@@ -1259,6 +1344,44 @@ test("Antigravity CLI sessions save as they happen, from braid's hooks in agy, w
   assert.match(braid(s.env, repo, ["sessions"]).stdout, /^bd5d712a\.1 +Probe notes +antigravity +just now$/m);
   const v = braid(s.env, repo, ["verify", "--session", ID]);
   assert.equal(v.stdout, "braid verify bd5d712a.1: ok\n  ✓ saved: 4 records of the transcript\n  ✓ loads: 4 steps in a fork\n  ✓ file: 5 records, each with its parent\n");
+});
+
+test("an Antigravity CLI session that stopped mid-turn, as on a quota error, forks with the steps its hooks did not save; a save with nothing new says so", () => {
+  const s = sandbox();
+  const repo = realpathSync(clone(s, "ravi", "ravi@example.com"));
+  must(s.env, repo, "git", ["commit", "--quiet", "--allow-empty", "-m", "initial"]);
+  const home = s.env.HOME!;
+  const ID = "bd5d712a-5a9d-4a23-a4dd-8981bfae9eb8";
+  const lines = agyFixture("headless.jsonl");
+  const transcriptPath = agyLines(home, ID, lines.slice(0, 1));
+  const hook = (name: string, event: object) => braid(s.env, repo, ["hook", name, "--agent", "antigravity"], JSON.stringify({ conversationId: ID, cwd: repo, transcriptPath, ...event }));
+  assert.equal(hook("session-start", { hookEventName: "SessionStart" }).status, 0);
+  // The save agy's PostToolUse hook starts in the background, which saves the turn up to the tool's result.
+  agyLines(home, ID, lines.slice(1, 3));
+  assert.equal(hook("stop", { hookEventName: "PostToolUse", stepIdx: 2 }).status, 0);
+  // agy writes the model's last response, then stops on an error from the model's API: no hook runs after it.
+  const quota = { step_index: 4, source: "SYSTEM", type: "ERROR_MESSAGE", status: "DONE", error: "API error: RESOURCE_EXHAUSTED: quota exceeded", created_at: "2026-11-27T23:24:45Z" };
+  agyLines(home, ID, [lines[3]!, JSON.stringify(quota)]);
+  const records = () => braid(s.env, repo, ["log", ID, "--records"]).stdout.split("\n").filter(Boolean).length;
+  assert.equal(records(), 3);
+  // A fork from outside agy saves the session's newest steps first, so the fork holds the model's last response. agy's
+  // error step is saved as its own record, which braid log --records leaves out.
+  const fork = braid(s.env, repo, ["fork", ID, "--to", "claude-code"]);
+  assert.equal(fork.status, 0, fork.stderr);
+  assert.equal(records(), 4);
+  assert.deepEqual(saved(repo, ID).filter((r) => r.type === "custom").map((r) => r.native.records[0].error), [quota.error]);
+  const id = /claude --resume (\S+)/.exec(fork.stdout)![1]!;
+  const projects = join(home, ".claude", "projects");
+  const file = readdirSync(projects).map((d) => join(projects, d, `${id}.jsonl`)).find((f) => existsSync(f))!;
+  const last = readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((r) => r.type === "assistant").at(-1);
+  assert.deepEqual(last.message.content.filter((b: { type: string }) => b.type === "text").map((b: { text: string }) => b.text), ["done"]);
+  // Everything is saved now: a save says there is nothing new rather than that it saved 0 records.
+  assert.equal(braid(s.env, repo, ["save", "--session", ID]).stdout, "braid: nothing new since the last save, up to bd5d712a.1\n");
+  agyLines(home, ID, [JSON.stringify({ ...quota, step_index: 5 })]);
+  assert.equal(braid(s.env, repo, ["save", "--session", ID]).stdout, "braid: saved 1 records, up to bd5d712a.1\n");
+  // A session with no transcript on this machine is not saved, and the save says why.
+  const none = braid(s.env, repo, ["save", "--session", "0f0f0f0f-0000-4000-8000-000000000000"]);
+  assert.deepEqual([none.status, none.stdout, none.stderr], [1, "", "braid: found no transcript of 0f0f0f0f, so nothing is saved. --transcript <file> names it\n"]);
 });
 
 test("an Antigravity CLI session from before braid is found in agy's index; it forks into Claude Code and Codex, and into agy as a copy of its conversation up to the turn", () => {
