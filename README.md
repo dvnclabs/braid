@@ -12,7 +12,7 @@
 
 ## Install
 
-You need Node 22 or later, or [bun](https://bun.sh), and git. In Claude Code:
+You need Node 22 or later, or [bun](https://bun.sh), and git. When the `node` on PATH is older, braid runs a Node 22 or later that nvm, fnm, volta or Homebrew installed, or the one `BRAID_NODE` names. In Claude Code:
 
 ```
 /plugin marketplace add dvnclabs/braid

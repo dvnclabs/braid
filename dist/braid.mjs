@@ -4542,7 +4542,10 @@ function main(argv) {
       const repo = here();
       const known = loadState(repo, session)?.transcript;
       const r = save(repo, session, str("transcript") ?? (known ? void 0 : transcriptOf(session)));
-      out(`braid: saved ${r.added} records${r.state.turn ? `, up to ${turnName(session, r.state.turn)}` : ""}`);
+      if (r.state.chunks === 0 && !(r.state.transcript && existsSync17(r.state.transcript)))
+        throw new Error(`found no transcript of ${session.slice(0, 8)}, so nothing is saved. --transcript <file> names it`);
+      const upTo = r.state.turn ? `, up to ${turnName(session, r.state.turn)}` : "";
+      out(r.added || r.state.chunks === 0 ? `braid: saved ${r.added} records${upTo}` : `braid: nothing new since the last save${upTo}`);
       return 0;
     }
     case "status": {
@@ -4609,9 +4612,14 @@ braid fork --new writes another.` : `braid: wrote ${what} as a new ${to.title} s
         const transcript = loadState(repo, current)?.transcript ?? transcriptOf(current);
         if (transcript && existsSync17(transcript)) save(repo, current, transcript);
       }
+      const catchUp = (kept2, session2) => {
+        const state2 = session2 === current ? void 0 : loadState(kept2, session2);
+        if (state2 && state2.chunks > 0 && behind(state2)) save(kept2, session2);
+      };
       const m = target ? TURN.exec(target) : null;
       if (m && !(m[1] && resolve2(repo, target).length)) {
         const { repo: kept2, session: session2 } = oneSession(repo, m[1] || void 0, current);
+        catchUp(kept2, session2);
         const turn = findTurn(kept2, { session: session2 }, Number(m[2]));
         if (!turn) throw new Error(`${session2.slice(0, 8)} has no turn ${m[2]}; braid log lists its turns`);
         const brain = loadState(turn.repo, turn.found.session)?.brain;
@@ -4621,6 +4629,7 @@ braid fork --new writes another.` : `braid: wrote ${what} as a new ${to.title} s
         return 0;
       }
       const { repo: kept, session } = oneSession(repo, target, current);
+      catchUp(kept, session);
       const state = loadState(kept, session);
       if (!state || state.chunks === 0) throw new Error(`${session.slice(0, 8)} is not saved yet`);
       prompt ??= state.brain?.kickoff;
